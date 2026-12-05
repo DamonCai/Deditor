@@ -78,6 +78,36 @@ const setSource = async value => {
  assert.ok(app.getVisualEditor()?.editable);
 };
 try {
+ await test('dollar amounts among colored spans do not force the paragraph into source mode',async()=>{
+  const fixture='<br />\r\n\r\n首期自建 **容量**，每月<font color="red">$1.1–2.7 万</font>，外采（$2.5 万/月）。<font color="red">待询价</font>。';
+  await setSource(fixture);
+  const paragraph=[...document.querySelectorAll('.ProseMirror p')].find(node=>node.textContent.startsWith('首期自建'));
+  assert.ok(paragraph?.textContent.startsWith('首期自建'));
+  assert.deepEqual([...paragraph.querySelectorAll('font')].map(node=>node.textContent),['$1.1–2.7 万','待询价']);
+  assert.equal(paragraph.querySelector('strong')?.textContent,'容量');
+  assert.equal(paragraph.querySelector('[data-type="math_inline"]'),null);
+  const column=fixture.lastIndexOf('自建')-fixture.lastIndexOf('\n');
+  await act(async()=>app.getVisualEditor().navigate(3,column,{length:2}));
+  const paste=new Event('paste',{bubbles:true,cancelable:true});
+  Object.defineProperty(paste,'clipboardData',{value:{getData:type=>type==='text/plain'?'试点':''}});
+  await act(async()=>paragraph.dispatchEvent(paste));
+  assert.equal(content(),fixture.replace('自建','试点'));
+  await act(async()=>app.markdownHistory());assert.equal(content(),fixture);
+  await act(async()=>app.markdownHistory(true));assert.equal(content(),fixture.replace('自建','试点'));
+ });
+ await test('currency disambiguation keeps math, escaped dollars, and code intact',async()=>{
+  const fixture='报价 $5 和 $10。公式 $2x+1$、$x$。`$3/$4`，转义 \\$6。\n\n$$\nx^2\n$$\n\n| 项目 | 内容 |\n| --- | --- |\n| 成本 | <font color="red">$9</font> 对比 $10 |\n';
+  const ast=app.parseSourceSyntax(fixture);
+  assert.deepEqual(ast.children[0].children.filter(node=>node.type==='inlineMath').map(node=>node.value),['2x+1','x']);
+  assert.equal(ast.children[1].type,'math');
+  await setSource(fixture);
+  const editor=document.querySelector('.ProseMirror');
+  assert.equal(editor.querySelector('.md-raw-block'),null);
+  assert.equal(editor.querySelectorAll('[data-type="math_inline"]').length,2);
+  assert.equal(editor.querySelector('p code')?.textContent,'$3/$4');
+  assert.equal(editor.querySelector('td font')?.textContent,'$9');
+  assert.equal(content(),fixture);
+ });
  await test('Markdown cells with legacy font color remain directly editable',async()=>{
   const source='Before\r\n\r\n| Item | Status |\r\n| :--- | ---: |\r\n| Example | <font color="red">待确认</font> |\r\n\r\nAfter\r\n';
   await setSource(source);
@@ -522,7 +552,7 @@ try {
    terminate(){}
   };
   const fixtures=[
-   '# 中文 &copy; &#x1f600;\r\n\r\n> [!NOTE]\r\n> **Bold** ==mark== ^up^ ~down~ :smile: $x_1$\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 中文 | a_b |\r\n\r\n',
+   '# 中文 &copy; &#x1f600;\r\n\r\n> [!NOTE]\r\n> **Bold** ==mark== ^up^ ~down~ :smile: $x_1$\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 中文 | <font color="red">$5</font> 或 $10 |\r\n\r\n',
    '---\nyaml: true\n---\n\n# Frontmatter\n\n[link][id] and [^note]\n\n[id]: https://example.com\n\n[^note]: Footnote\n\n<details><summary>Details</summary>Text</details>\n\n',
    '# Code\n\n```javascript\nconst x = "<tag>";\n```\n\n$$\nx^2\n$$\n\n- [x] Task\n  - nested\n\n![Generated](./generated.png)\n\n',
   ];
