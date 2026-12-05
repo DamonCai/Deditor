@@ -111,6 +111,7 @@ const ZH: Record<string, string> = {
   "md.diagramResize": "调整代码与预览宽度",
   "md.diagramPreview": "图表预览，按 Enter 编辑",
   "md.selectCodeBlock": "选中整个代码块",
+  "md.convertCodeToTable": "转为可编辑表格",
   "md.uploadImage": "上传图片",
 
   "xmind.canvas": "思维导图画布",
@@ -903,6 +904,7 @@ const EN: Record<string, string> = {
   "md.diagramResize": "Resize code and preview panes",
   "md.diagramPreview": "Diagram preview, press Enter to edit",
   "md.selectCodeBlock": "Select entire code block",
+  "md.convertCodeToTable": "Convert to editable table",
   "md.uploadImage": "Upload image",
 
   "xmind.canvas": "Mind map canvas",

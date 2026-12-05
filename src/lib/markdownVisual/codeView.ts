@@ -22,8 +22,10 @@ import { tStatic } from "../i18n";
 import { markdownHistory } from "../markdownHistory";
 import { logError } from "../logger";
 import { plainCodePreview } from "./plainCodePreview";
+import { parseSourceSyntax } from "./sourceSyntax";
 
 export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => "light" | "dark"),
+  parse: (source: string) => ProseNode,
   defer?: (element: HTMLElement, render: () => void) => (() => void) | undefined) {
   return (initial: ProseNode, view: ProseView, getPos: () => number | undefined): NodeView => {
     let theme = typeof initialTheme === "function" ? initialTheme() : initialTheme;
@@ -57,6 +59,43 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
     const toggle = document.createElement("button"); toggle.className = "deditor-btn md-code-toggle"; toggle.dataset.variant = "ghost";
     const copy = document.createElement("button"); copy.className = "deditor-btn"; copy.dataset.variant = "ghost"; copy.textContent = tStatic("editor.copy");
     copy.onclick = () => { void navigator.clipboard.writeText(node.textContent).catch(err => logError("Markdown code copy failed", err)); };
+    const convertTable = document.createElement("button");
+    convertTable.type = "button"; convertTable.className = "deditor-btn"; convertTable.dataset.variant = "ghost";
+    convertTable.textContent = tStatic("md.convertCodeToTable");
+    let inspected: ProseNode | undefined, table: ProseNode | undefined;
+    const editableTable = () => {
+      if (inspected === node) return table;
+      inspected = node; table = undefined;
+      if (!/^(?:text|plaintext|md|markdown)?$/i.test(String(node.attrs.language ?? "").trim())) return;
+      const source = node.textContent.trimEnd();
+      // A potential delimiter on the second line makes parsing ordinary code unnecessary.
+      const [header, separator] = source.trimStart().split("\n", 2);
+      if (!header.includes("|") || !separator?.trim().replace(/^\||\|$/g, "").split("|").every(cell => /^:?-+:?$/.test(cell.trim()))) return;
+      const blocks = parseSourceSyntax(source).children;
+      const rows = blocks?.length === 1 && blocks[0].type === "table" ? blocks[0].children : undefined;
+      const width = rows?.[0]?.children?.length;
+      // GFM silently discards extra cells in data rows. Avoid offering a lossy conversion.
+      if (!rows || !width || rows.some(row => (row.children?.length ?? 0) > width)) return;
+      try {
+        const candidate = parse(source);
+        if (candidate.childCount === 1 && candidate.firstChild?.type.name === "table") table = candidate.firstChild;
+      } catch {
+        // A literal code block must still open if its contents cannot be edited as Markdown.
+      }
+      return table;
+    };
+    convertTable.onmousedown = event => event.preventDefault();
+    convertTable.onclick = () => {
+      const pos = getPos(), replacement = editableTable();
+      if (!view.editable || view.composing || cm?.composing || pos === undefined || !replacement) return;
+      const at = view.state.doc.resolve(pos);
+      if (!at.parent.canReplaceWith(at.index(), at.index() + 1, replacement.type)) return;
+      const tr = view.state.tr.replaceWith(pos, pos + node.nodeSize, replacement);
+      const first = Selection.findFrom(tr.doc.resolve(pos + 1), 1, true);
+      if (first) tr.setSelection(first);
+      view.dispatch(tr.setMeta("deditor-list-operation", true).scrollIntoView());
+      view.focus();
+    };
     const family = document.createElement("button"); family.type = "button"; family.className = "deditor-btn md-diagram-family"; family.dataset.variant = "ghost";
     family.title = tStatic("md.selectDiagram"); family.setAttribute("aria-label", tStatic("md.selectDiagram")); family.onmousedown = event => event.preventDefault(); family.onclick = selectNode;
     const familyIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg"); familyIcon.setAttribute("viewBox", "0 0 24 24"); familyIcon.setAttribute("aria-hidden", "true");
@@ -199,6 +238,11 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
       family.hidden = !threeModes; family.disabled = !view.editable; remove.hidden = !threeModes || !view.editable;
       if (threeModes) copy.remove();
       else if (!copy.isConnected) bar.append(copy);
+      const canConvert = view.editable && !!editableTable();
+      dom.toggleAttribute("data-md-code-table", canConvert);
+      if (canConvert) {
+        if (convertTable.parentElement !== bar) bar.insertBefore(convertTable, copy);
+      } else convertTable.remove();
       familyLabel.textContent = lang === "mermaid" ? "Mermaid" : "PlantUML";
       language.hidden = threeModes;
       preview.tabIndex = threeModes && view.editable ? 0 : -1;

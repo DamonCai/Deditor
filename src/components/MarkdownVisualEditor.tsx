@@ -190,7 +190,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
       return tree;
     });
     let cacheTimer: ReturnType<typeof setTimeout> | undefined;
-    const codeNodeView = codeView(tabId, () => themeRef.current, viewport.defer);
+    const codeNodeView = codeView(tabId, () => themeRef.current, source => crepe.editor.ctx.get(parserCtx)(source), viewport.defer);
     let sourceDocument: MarkdownDocument | undefined;
     const crepe = new CrepeBuilder({ root: host, defaultValue: cached?.value ?? normalizeMarkdownFences(initialSource) })
       .addFeature(codeMirror)

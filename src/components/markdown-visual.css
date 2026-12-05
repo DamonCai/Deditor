@@ -144,6 +144,10 @@
 .md-code-block:not([data-kind="code"]):hover .md-code-bar,
 .md-code-block:not([data-kind="code"]):focus-within .md-code-bar,
 .md-code-block[data-kind="code"] .md-code-bar:focus-within { opacity: 1; pointer-events: auto; }
+.md-code-block[data-md-code-table] > .md-code-bar {
+  position: static; justify-content: flex-end; flex-wrap: wrap; border: 0;
+  opacity: 1; pointer-events: auto;
+}
 /* Ordinary code only exposes these controls through keyboard focus or an explicit context click. */
 .md-visual-shell .milkdown .md-code-editor .cm-editor { height: auto; background: var(--preview-code-bg); border: 1px solid var(--preview-rule); border-radius: 8px; }
 .md-visual-shell .milkdown .md-code-editor .cm-editor.cm-focused { outline: none; }

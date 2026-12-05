@@ -3,6 +3,7 @@ import { MarkdownDocument } from "./document";
 import { setBlockType, toggleMark, wrapIn, lift } from "@milkdown/kit/prose/commands";
 import { wrapInList, liftListItem } from "@milkdown/kit/prose/schema-list";
 import { Slice } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { VisualEditorBridge } from "../markdownVisualBridge";
@@ -34,10 +35,24 @@ export function visualCommands(view: EditorView, tabId: string, parse: (s: strin
       ? new Slice(parsed.firstChild.content, 0, 0) : new Slice(parsed.content, 0, 0);
     const { $from, empty } = view.state.selection;
     const tr = view.state.tr;
+    const table = block && parsed.childCount === 1 && parsed.firstChild?.type.name === "table" ? parsed.firstChild : null;
+    let insertion = $from.pos;
     if (empty && slice.openStart === 0 && slice.content.firstChild?.isBlock && $from.depth === 1 && $from.parent.content.size > 0 && ($from.parentOffset === 0 || $from.parentOffset === $from.parent.content.size)) {
-      const at = $from.parentOffset === 0 ? $from.before() : $from.after();
-      tr.replaceRange(at, at, slice);
+      insertion = $from.parentOffset === 0 ? $from.before() : $from.after();
+      tr.replaceRange(insertion, insertion, slice);
     } else tr.replaceSelection(slice);
+    if (table && tr.docChanged) {
+      // Fitting a block slice normally leaves the caret in the next block.
+      // Find this table in the changed range and select its first header text.
+      const from = tr.mapping.map(insertion, -1);
+      const to = tr.mapping.map(Math.max(insertion, view.state.selection.to), 1);
+      tr.doc.nodesBetween(from, to, (node, pos) => {
+        if (node !== table) return;
+        const first = TextSelection.findFrom(tr.doc.resolve(pos + 1), 1, true);
+        if (first) tr.setSelection(TextSelection.create(tr.doc, first.from, first.$from.end()));
+        return false;
+      });
+    }
     view.dispatch(tr.scrollIntoView()); boundary(); focus();
   };
   return { tabId, editable: view.editable, selected,

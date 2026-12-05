@@ -36,6 +36,7 @@ const stubs={
 };
 await build({stdin:{contents:`
 export {default as Visual} from './src/components/MarkdownVisualEditor';
+export {default as MarkdownToolbar} from './src/components/MarkdownToolbar';
 export {default as VisualFrame} from './src/components/MarkdownVisualFrame';
 export {default as EditorPane} from './src/components/EditorPane';
 export {useEditorStore} from './src/store/editor';
@@ -77,6 +78,57 @@ const setSource = async value => {
  assert.ok(app.getVisualEditor()?.editable);
 };
 try {
+ await test('toolbar insertion puts the caret in an editable table cell',async()=>{
+  const source='Before\n\n```text\nkeep this code\n```\n\nAfter\n';
+  await setSource(source);
+  await act(async()=>{root.render(React.createElement(React.Fragment,null,
+   React.createElement(app.MarkdownToolbar),React.createElement(app.Visual,{tabId:'a',theme:'light'})));await pause(150);});
+  await act(async()=>app.getVisualEditor().navigate(1,7));
+  await act(async()=>document.querySelector('button[aria-label="Table"]').click());
+  const dialog=document.querySelector('[role="dialog"]');assert.ok(dialog);
+  await act(async()=>dialog.querySelector('button[type="submit"]').click());
+  assert.ok(!document.querySelector('[role="dialog"]'));
+  const editor=document.querySelector('.ProseMirror');
+  assert.equal(document.activeElement,editor);
+  assert.ok(editor.querySelector('th'));
+  assert.ok(app.getVisualEditor().clipboard().tsv,'caret is inside the new table');
+  assert.equal(app.getVisualEditor().selected,'Column 1');
+  await act(async()=>app.getVisualEditor().insert('填入单元格',false));
+  assert.equal(editor.querySelector('th').textContent,'填入单元格');
+  await act(async()=>editor.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true})));
+  await act(async()=>app.getVisualEditor().insert('Next',false));
+  assert.equal(editor.querySelectorAll('th')[1].textContent,'Next');
+  assert.match(content(),/```text\nkeep this code\n```/);
+  await act(async()=>root.render(null));
+ });
+ await test('a fenced pipe table can be explicitly converted and undone',async()=>{
+  const table='| **名字** | 值 |\n| :--- | ---: |\n| 左 \\| 右 | 1 |';
+  const neighboringCode='```text\ncommand | output\n```';
+  const original=`# Before\n\n\`\`\`markdown\n${table}\n\`\`\`\n\n${neighboringCode}\n`;
+  await setSource(original);
+  const editor=document.querySelector('.ProseMirror');
+  const conversion=()=>[...editor.querySelectorAll('.md-code-bar button')].filter(button=>button.textContent==='Convert to editable table');
+  assert.equal(conversion().length,1);
+  assert.equal(content(),original,'opening the document does not remove an authored fence');
+  await act(async()=>conversion()[0].click());
+  assert.equal(editor.querySelector('th strong').textContent,'名字');
+  assert.equal(editor.querySelector('td').textContent,'左 | 右');
+  assert.ok(app.getVisualEditor().clipboard().tsv);
+  assert.ok(content().endsWith(neighboringCode+'\n'));
+  assert.doesNotMatch(content(),/```markdown/);
+  const converted=content();
+  await act(async()=>app.markdownHistory());assert.equal(content(),original);
+  await act(async()=>app.markdownHistory(true));assert.equal(content(),converted);
+ });
+ await test('code examples and read-only documents have no table conversion action',async()=>{
+  const valid='| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const cases=[`\`\`\`js\n${valid}\n\`\`\``,`\`\`\`md\n${valid}\n\nOther text\n\`\`\``,`\`\`\`md\n${valid} excess |\n\`\`\``];
+  await setSource(cases.join('\n\n')+'\n');
+  assert.equal([...document.querySelectorAll('.md-code-bar')].filter(bar=>bar.textContent.includes('Convert to editable table')).length,0);
+  await setSource(`\`\`\`md\n${valid}\n\`\`\`\n`);
+  await render(true);
+  assert.ok(!document.querySelector('.md-code-bar').textContent.includes('Convert to editable table'));
+ });
  await test('reading search opens inside an isolated document',async()=>{
   await setSource('# Generated frame\n\nAlpha Alpha\n');
   await act(async()=>{root.render(React.createElement(app.VisualFrame,{active:true},React.createElement(app.Visual,{tabId:'a',theme:'light'})));await pause(200);});
