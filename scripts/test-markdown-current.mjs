@@ -78,6 +78,66 @@ const setSource = async value => {
  assert.ok(app.getVisualEditor()?.editable);
 };
 try {
+ await test('Markdown cells with legacy font color remain directly editable',async()=>{
+  const source='Before\r\n\r\n| Item | Status |\r\n| :--- | ---: |\r\n| Example | <font color="red">待确认</font> |\r\n\r\nAfter\r\n';
+  await setSource(source);
+  const editor=document.querySelector('.ProseMirror');
+  const cell=()=>editor.querySelectorAll('td')[1];
+  assert.ok(cell(),'inline color must not send the table to the block source editor');
+  assert.equal(cell().closest('.md-raw-block'),null);
+  assert.equal(cell().querySelector('font').getAttribute('color'),'red');
+  await act(async()=>{cell().querySelector('font').firstChild.replaceData(0,1,'已');await pause(40);});
+  assert.equal(cell().textContent,'已确认');
+  assert.equal(cell().querySelector('font').getAttribute('color'),'red');
+  assert.equal(content(),source.replace('待确认','已确认'));
+  await act(async()=>app.markdownHistory());assert.equal(content(),source);
+  await act(async()=>app.markdownHistory(true));assert.equal(content(),source.replace('待确认','已确认'));
+  await act(async()=>root.render(null));await render();
+  const reopened=document.querySelector('.ProseMirror td font');
+  assert.equal(reopened?.textContent,'已确认');
+  assert.equal(reopened.getAttribute('color'),'red');
+  await act(async()=>app.getVisualEditor().navigate(5,source.split('\r\n')[4].indexOf('待确认')+1,{length:3}));
+  const paste=new Event('paste',{bubbles:true,cancelable:true});
+  Object.defineProperty(paste,'clipboardData',{value:{getData:type=>type==='text/plain'?'复核中':''}});
+  await act(async()=>document.querySelector('.ProseMirror').dispatchEvent(paste));
+  assert.equal(content(),source.replace('待确认','复核中'),'plain text replacement retains the destination color and exact source');
+ });
+ await test('several HTML color spellings retain their appearance and source in tables',async()=>{
+  const source='| Label | Status |\n| --- | --- |\n| A | <FONT COLOR="#FF0000">红色</FONT> |\n| B | <font color=blue>蓝色</font> |\n| C | <span style="color: red">红字</span> |\n';
+  await setSource(source);
+  const editor=document.querySelector('.ProseMirror');
+  assert.equal(editor.querySelector('.md-raw-block'),null);
+  assert.deepEqual([...editor.querySelectorAll('td font')].map(node=>[node.getAttribute('color'),node.textContent]),[['#FF0000','红色'],['blue','蓝色']]);
+  assert.equal(editor.querySelector('td span[style]').style.color,'red');
+  const cell=editor.querySelector('td p');
+  await act(async()=>{cell.firstChild.replaceData(0,1,'Updated');await pause(40);});
+  assert.equal(content(),source.replace('| A |','| Updated |'));
+ });
+ await test('mixed inline formatting, line breaks, and references stay in an editable table',async()=>{
+  const source='| Item | Details |\n| --- | --- |\n| Example | **Strong** <kbd>Ctrl</kbd><br />[Link][ref] and `value` |\n\n[ref]: https://example.com\n';
+  await setSource(source);
+  const editor=document.querySelector('.ProseMirror');
+  const cell=editor.querySelectorAll('td')[1];
+  assert.ok(cell?.querySelector('strong'));
+  assert.equal(cell.querySelector('kbd')?.textContent,'Ctrl');
+  assert.ok(cell.querySelector('br'));
+  assert.equal(cell.querySelector('a')?.getAttribute('href'),'https://example.com');
+  assert.equal(cell.querySelector('code')?.textContent,'value');
+  assert.equal(content(),source);
+ });
+ await test('HTML blocks and unsupported cell HTML preserve the source editor fallback',async()=>{
+  const cases=[
+   '<table><tr><th>Name</th></tr><tr><td>Example</td></tr></table>\n',
+   '| Item | Note |\n| --- | --- |\n| Example | Inline <!-- Keep comment --> note |\n',
+   '| Item | Media |\n| --- | --- |\n| Example | <img src="./sample.png" width="24" alt="sample"> |\n',
+   '| Item | Interactive |\n| --- | --- |\n| Example | <input value="example"> |\n',
+  ];
+  for(const source of cases){
+   await setSource(source);
+   assert.ok(document.querySelector('.ProseMirror .md-raw-block'));
+   assert.equal(content(),source);
+  }
+ });
  await test('toolbar insertion puts the caret in an editable table cell',async()=>{
   const source='Before\n\n```text\nkeep this code\n```\n\nAfter\n';
   await setSource(source);

@@ -6,6 +6,7 @@ import type { SourceNode } from "./document";
 const tags: Record<string, string> = { deditor_underline: "u", deditor_sup: "sup", deditor_sub: "sub" };
 const kinds = ["deditor_color", "deditor_background", ...Object.keys(tags)];
 const safeInlineTags = new Set(["span", "mark", "kbd", "b", "strong", "i", "em", "s", "del", "small", "abbr", "cite", "q", "time", "ins", "u", "sup", "sub"]);
+const legacyFontColor = /^<font\s+color\s*=\s*(?:"[^"]+"|'[^']+'|[^\s<>"'=]+)\s*>$/i;
 function opening(kind: string, color: string) {
   return tags[kind] ? `<${tags[kind]}>` : `<span style="${kind === "deditor_color" ? "color" : "background"}:${color}">`;
 }
@@ -20,7 +21,7 @@ export function inlineHtmlMarks(tree: SourceNode) {
     const color = node.value?.match(/^<span\s+style=["'](color|background(?:-color)?):\s*(#[\da-f]{6});?["']\s*>$/i);
     const tag = node.value?.match(/^<(u|sup|sub)>$/i)?.[1]?.toLowerCase();
     const genericTag = node.value?.match(/^<([a-z]+)(?:\s[^<>]*)?>$/i)?.[1]?.toLowerCase();
-    if (!color && !tag && (!genericTag || !safeInlineTags.has(genericTag))) { result.push(node); continue; }
+    if (!color && !tag && (!genericTag || !safeInlineTags.has(genericTag) && !legacyFontColor.test(node.value ?? ""))) { result.push(node); continue; }
     const tagName = tag ?? genericTag ?? "span", close = `</${tagName}>`;
     let end = i + 1, depth = 1;
     for (; end < tree.children.length; end++) {
@@ -55,6 +56,7 @@ export const faithfulInlineHtml = $markSchema("deditor_html", () => ({
     element.innerHTML = mark.attrs.opening;
     const original = element.content.firstElementChild as HTMLElement | null;
     const tag = original?.tagName.toLowerCase() ?? "span";
+    if (tag === "font" && legacyFontColor.test(mark.attrs.opening)) return ["font", { color: original!.getAttribute("color") }, 0];
     const style = ["color", "background-color", "font-weight", "font-style", "text-decoration"].map(property => {
       const value = original?.style?.getPropertyValue(property);
       return value ? `${property}:${value}` : "";
