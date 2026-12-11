@@ -1,5 +1,5 @@
 import { isDomElement } from "./dom";
-import { Fragment, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
+import { Fragment, Mark, Slice, type Node as ProseNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { CellSelection, isInTable, selectedRect } from "@milkdown/kit/prose/tables";
 import { emojiValue } from "../markdownShorthand";
@@ -74,26 +74,112 @@ export function clipboardPayload(view: EditorView, source: string, serialize: (d
   };
 }
 
-/** Literal text bypasses Markdown, HTML and TSV parsing. */
-export function insertPlainText(view: EditorView, text: string) {
+function isUnformattedParagraph(paragraph: ProseNode): boolean {
+  let plain = true;
+  paragraph.forEach(child => { if (!child.isText || child.marks.length) plain = false; });
+  return plain;
+}
+
+function expandSoftBreakParagraphs(doc: ProseNode, schema: ProseNode["type"]["schema"]): ProseNode[] {
+  const blocks: ProseNode[] = [];
+  const paragraphType = schema.nodes.paragraph;
+  doc.forEach(block => {
+    if (block.type !== paragraphType) { blocks.push(block); return; }
+    const segments: ProseNode[][] = [[]];
+    block.forEach(child => {
+      if (child.type.name === "hardbreak" && child.attrs.isInline && !child.marks.length) segments.push([]);
+      else segments.at(-1)!.push(child);
+    });
+    for (const segment of segments) {
+      if (segment.length) blocks.push(paragraphType.create(block.attrs, segment));
+    }
+  });
+  return blocks;
+}
+
+/** Paste clipboard text without external HTML styling; parse Markdown cleanly outside code. */
+export function insertPlainText(view: EditorView, text: string, parse?: (source: string) => ProseNode) {
   if (!view.editable || view.composing || !text) return false;
   const { schema, selection } = view.state;
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const normalized = text.replace(/\r\n?/g, "\n");
+  const lines = normalized.split("\n");
   let tr = view.state.tr;
-  if (selection.$from.parent.type.spec.code) tr = tr.insertText(lines.join("\n"));
+  if (selection.$from.parent.type.spec.code) tr = tr.insertText(normalized);
   else if (isInTable(view.state)) {
-    const nodes = lines.flatMap((line, i) => [...(i ? [schema.nodes.hardbreak.create()] : []), ...(line ? [schema.text(line)] : [])]);
+    const inlineLine = (line: string): ProseNode[] => {
+      if (!line) return [];
+      if (!parse) return [schema.text(line)];
+      const parsed = parse(line);
+      if (parsed.childCount !== 1 || parsed.firstChild?.type.name !== "paragraph") return [schema.text(line)];
+      const paragraph = parsed.firstChild;
+      if (isUnformattedParagraph(paragraph) && paragraph.textContent === line.trim()) return [schema.text(line)];
+      const nodes: ProseNode[] = [];
+      const lead = line.match(/^[ \t]+/)?.[0];
+      const trail = line.match(/[ \t]+$/)?.[0];
+      if (lead && !paragraph.textContent.startsWith(lead)) nodes.push(schema.text(lead));
+      paragraph.forEach(child => nodes.push(child));
+      if (trail && !paragraph.textContent.endsWith(trail)) nodes.push(schema.text(trail));
+      return nodes;
+    };
+    const nodes = lines.flatMap((line, i) => [...(i ? [schema.nodes.hardbreak.create()] : []), ...inlineLine(line)]);
     tr = tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0));
-  } else if (lines.length === 1) tr = tr.replaceSelection(new Slice(Fragment.from(schema.text(text)), 0, 0));
-  else {
-    const paragraphs = lines.map(line => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
-    tr = tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1));
+  } else if (!parse || !/[^\s]/.test(normalized)) {
+    if (lines.length === 1) tr = tr.replaceSelection(new Slice(Fragment.from(schema.text(normalized)), 0, 0));
+    else {
+      const paragraphs = lines.map(line => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
+      tr = tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1));
+    }
+  } else {
+    const parsed = parse(normalized);
+    const blocks = expandSoftBreakParagraphs(parsed, schema);
+    if (!blocks.length) return false;
+    const { $from, $to, empty } = selection;
+    if (blocks.length === 1 && blocks[0].type.name === "paragraph" && !normalized.includes("\n")) {
+      const paragraph = blocks[0];
+      const plain = isUnformattedParagraph(paragraph) && paragraph.textContent === normalized.trim();
+      const htmlMark = schema.marks.deditor_html;
+      const run = $from.nodeAfter;
+      if (plain && !empty && $from.sameParent($to) && run?.isText
+          && run.nodeSize >= selection.to - selection.from && run.marks.some(mark => mark.type === htmlMark)) {
+        const marks = $from.marksAcross($to) ?? Mark.none;
+        tr = tr.replaceSelectionWith(schema.text(normalized, marks), false);
+      } else if (plain) {
+        tr = tr.replaceSelection(new Slice(Fragment.from(schema.text(normalized)), 0, 0));
+      } else {
+        const nodes: ProseNode[] = [];
+        const lead = normalized.match(/^[ \t]+/)?.[0];
+        const trail = normalized.match(/[ \t]+$/)?.[0];
+        if (lead && !paragraph.textContent.startsWith(lead)) nodes.push(schema.text(lead));
+        paragraph.forEach(child => nodes.push(child));
+        if (trail && !paragraph.textContent.endsWith(trail)) nodes.push(schema.text(trail));
+        tr = tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0));
+      }
+    } else if (blocks.length === 1 && blocks[0].type.name === "paragraph" && !(normalized.startsWith("\n") && $from.parentOffset > 0)) {
+      tr = tr.replaceSelection(new Slice(blocks[0].content, 0, 0));
+    } else {
+      const leadingBreak = normalized.startsWith("\n") && $from.parentOffset > 0;
+      const firstIsPara = leadingBreak || blocks[0].type.name === "paragraph";
+      const lastIsPara = blocks.at(-1)!.type.name === "paragraph";
+      if (!leadingBreak && firstIsPara && $from.parentOffset > 0) {
+        const lead = lines[0]?.match(/^[ \t]{1,3}(?=\S)/)?.[0];
+        if (lead && !blocks[0].textContent.startsWith(lead)) {
+          blocks[0] = blocks[0].copy(Fragment.from(schema.text(lead)).append(blocks[0].content));
+        }
+      }
+      const content = leadingBreak ? [schema.nodes.paragraph.create(), ...blocks] : blocks;
+      const slice = new Slice(Fragment.from(content), firstIsPara ? 1 : 0, lastIsPara ? 1 : 0);
+      if (empty && slice.openStart === 0 && slice.content.firstChild?.isBlock && $from.depth === 1 && $from.parent.content.size > 0
+          && ($from.parentOffset === 0 || $from.parentOffset === $from.parent.content.size)) {
+        const at = $from.parentOffset === 0 ? $from.before() : $from.after();
+        tr = tr.replaceRange(at, at, slice);
+      } else tr = tr.replaceSelection(slice);
+    }
   }
   view.dispatch(tr.setMeta('deditor-list-operation', true).setMeta('paste', true).setMeta('uiEvent', 'paste').scrollIntoView());
   view.focus(); return true;
 }
 
-export function installPlainClipboardShortcuts(view: EditorView, enabled: () => boolean) {
+export function installPlainClipboardShortcuts(view: EditorView, enabled: () => boolean, parse?: (source: string) => ProseNode) {
   let disposed = false, request = 0;
   const keydown = (event: KeyboardEvent) => {
     const key = event.key.toLowerCase();
@@ -123,7 +209,7 @@ export function installPlainClipboardShortcuts(view: EditorView, enabled: () => 
         const inserted = code.state.toText(text);
         code.dispatch({ changes: { from: codeState.selection.main.from, to: codeState.selection.main.to, insert: inserted },
           selection: { anchor: codeState.selection.main.from + inserted.length }, userEvent: 'input.paste' });
-      } else if (view.hasFocus()) insertPlainText(view, text);
+      } else if (view.hasFocus()) insertPlainText(view, text, parse);
     };
     void run().catch(() => {
       if (!disposed && enabled() && !isWindowCloseCommitted()) void showError(tStatic('md.clipboardError'));

@@ -41,6 +41,7 @@ import { sharedHeadingIds } from "../lib/markdownVisual/headingIds";
 import { installTypewriter } from "../lib/markdownVisual/typewriter";
 import { pasteTableClipboard } from "../lib/markdownVisual/tablePaste";
 import { pastePlainText } from "../lib/markdownVisual/plainTextPaste";
+import { cleanPastedHtml } from "../lib/markdownVisual/clipboardHtml";
 import { clipboardPayload, clipboardText, insertPlainText, installPlainClipboardShortcuts } from "../lib/markdownVisual/clipboardFormats";
 import { inlineSourceSchema, installInlineSource, inlineProjection } from "../lib/markdownVisual/inlineSource";
 import { installLinkSelection } from "../lib/markdownVisual/linkSelection";
@@ -208,7 +209,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         inlineUploadPlaceholderText: t("md.imageUrlLabel"), blockUploadPlaceholderText: t("md.imageUrlLabel"), blockCaptionPlaceholderText: t("md.imageTitleLabel") })
       .addFeature(latex);
     crepe.editor.use(currencyMath);
-    crepe.editor.use(faithfulTableSelection).use(markdownContextMenu(tabId, () => !cancelled && activeRef.current)).use(clipboardImages.plugin).use(shorthandRemark).use(highlightRemark).use(shorthandMarks.flat()).use(emojiSchema).use(shorthandInputRules).config(configureShorthand).use(editableBlockquote).use(footnoteReference).use(footnoteDefinition).use(footnoteUpdates).use(footnoteOrder).use(inlineSourceSchema).use(absoluteHeadingInputRule).use(activeBlockHint).use(sharedHeadingIds).use(faithfulParagraph).use(shadedHeading).use(faithfulLink).use(faithfulInlineHtml).use(faithfulImage).use(faithfulInlineImage).use(extendedTableCells.flat()).config(configureTableEditing).use(inlineSchemas.flat()).config(configureInlineSerialization).use(frontmatter).use(rawRemark(mdx)).use(rawSchema);
+    crepe.editor.use(faithfulTableSelection).use(cleanPastedHtml).use(markdownContextMenu(tabId, () => !cancelled && activeRef.current)).use(clipboardImages.plugin).use(shorthandRemark).use(highlightRemark).use(shorthandMarks.flat()).use(emojiSchema).use(shorthandInputRules).config(configureShorthand).use(editableBlockquote).use(footnoteReference).use(footnoteDefinition).use(footnoteUpdates).use(footnoteOrder).use(inlineSourceSchema).use(absoluteHeadingInputRule).use(activeBlockHint).use(sharedHeadingIds).use(faithfulParagraph).use(shadedHeading).use(faithfulLink).use(faithfulInlineHtml).use(faithfulImage).use(faithfulInlineImage).use(extendedTableCells.flat()).config(configureTableEditing).use(inlineSchemas.flat()).config(configureInlineSerialization).use(frontmatter).use(rawRemark(mdx)).use(rawSchema);
     crepe.editor.config(ctx => ctx.update(editorViewOptionsCtx, prev => ({ ...prev, attributes: ({ selection }) => ({
       // A document-wide :has() under ::selection makes WebKit rescan the
       // retained editors while it resolves native caret styles on tab changes.
@@ -217,7 +218,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
       spellcheck: "false",
     }),
       handleKeyDown: (view, event) => handleSelectedBlockExit(view, event) || handleTableKeys(view, event),
-      handlePaste: (view, event, slice) => clipboardImages.paste(view, event) || pasteTableClipboard(view, event, slice) || pastePlainText(view, event, slice, ctx.get(parserCtx)),
+      handlePaste: (view, event, slice) => clipboardImages.paste(view, event) || pasteTableClipboard(view, event, slice) || pastePlainText(view, event, slice, value => ctx.get(parserCtx)(normalizeMarkdownFences(value))),
       clipboardTextSerializer: clipboardText,
       handleDOMEvents: { ...prev.handleDOMEvents,
       mousedown: (_view, event) => {
@@ -255,7 +256,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
       await crepe.editor.remove(wrapInHeadingInputRule); await crepe.editor.remove(strikethroughInputRule);
       await crepe.editor.remove(syncHeadingIdPlugin);
       await crepe.editor.remove(remarkInlineLinkPlugin.plugin);
-      await crepe.editor.remove(remarkPreserveEmptyLinePlugin.plugin);
+      await crepe.editor.remove(remarkPreserveEmptyLinePlugin);
       // Its editable widgets swallow native input between inline atoms (e.g.
       // formula + hardbreak), and its compositionend handler bypasses
       // ProseMirror's composition cleanup. Keep the native DOM caret instead.
@@ -306,7 +307,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
             const state = view.state;
             const text = await navigator.clipboard.readText();
             if (isWindowCloseCommitted() || cancelled || !activeRef.current || !view.editable || view.state.doc !== state.doc || !view.state.selection.eq(state.selection)) return false;
-            insertPlainText(view, text); return true;
+            insertPlainText(view, text, parseSource); return true;
           };
           bridge.find = openSearch;
           bridge.navigate = (line, column = 1, options) => {
@@ -398,7 +399,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         inlineEditing = installInlineSource(view, document, () => session.breakGroup());
         cleanupInlineSource = inlineEditing.destroy;
         cleanupLinkSelection = installLinkSelection(ctx, view, () => session.breakGroup(), () => !cancelled && activeRef.current);
-        cleanupPlainPaste = installPlainClipboardShortcuts(view, () => !cancelled && activeRef.current);
+        cleanupPlainPaste = installPlainClipboardShortcuts(view, () => !cancelled && activeRef.current, parseSource);
         const sync = (content: string) => {
           if (document.source === content) return;
           if (view.composing || composition.composing) return;

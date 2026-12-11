@@ -62,6 +62,8 @@ export {retainVisualTabs, VISUAL_OVERFLOW_BYTES, VISUAL_OVERFLOW_IDLE_MS} from '
 }}],logLevel:'silent'});
 const app=await import(pathToFileURL(output));
 const store=app.useEditorStore, root=createRoot(document.getElementById('root'));
+let mockClipboard='';
+Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>mockClipboard,writeText:async text=>{mockClipboard=text;}}});
 const source='# Test\n\nOriginal paragraph\n\n+ [ ] todo\n\n[ref]: https://example.com\n';
 store.setState({tabs:[{id:'a',filePath:'/generated/a.md',content:source,savedContent:source},{id:'b',filePath:'/generated/b.html',content:'<h1>HTML</h1>',savedContent:'<h1>HTML</h1>'}],activeId:'a',language:'en',markdownMode:'visual',autoSave:'off'});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -78,6 +80,239 @@ const setSource = async value => {
  assert.ok(app.getVisualEditor()?.editable);
 };
 try {
+ await test('Cmd+Shift+V pastes inline code, backslash code and equals without escaping',async()=>{
+  const lines=[
+   '`Cmd/Ctrl+P` 跨工作区模糊搜索文件（Goto Anything）',
+   '`Cmd/Ctrl+Shift+P` 命令面板（搜所有命令并执行）',
+   '`Cmd/Ctrl+R` 当前文件大纲跳转（Goto Symbol）',
+   '`Cmd/Ctrl+Shift+F` 全工作区文本搜索（Find in Fil',
+   '`Cmd/Ctrl+Alt+G` 跳到指定行',
+   '`Cmd/Ctrl+,` 打开设置',
+   '`Cmd/Ctrl+B` 开关左侧文件树',
+   '`Cmd/Ctrl+K` 切换专注模式（隐藏所有 chrome）',
+   '`Cmd/Ctrl+\\` 切换分屏（同一文件双视图）',
+   '鼠标点 TabBar 切换标签；鼠标中键点标签 = 关闭',
+  ];
+  await setSource('');
+  mockClipboard=lines.join('\n');
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  const expected=lines.join('\n\n');
+  assert.equal(content(),expected);
+  assert.ok(!content().includes('\\`Cmd')&&!content().includes('\\='));
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror code')].map(node=>node.textContent),
+   ['Cmd/Ctrl+P','Cmd/Ctrl+Shift+P','Cmd/Ctrl+R','Cmd/Ctrl+Shift+F','Cmd/Ctrl+Alt+G','Cmd/Ctrl+,','Cmd/Ctrl+B','Cmd/Ctrl+K','Cmd/Ctrl+\\']);
+  await act(async()=>app.markdownHistory());assert.equal(content(),'');
+  await act(async()=>app.markdownHistory(true));assert.equal(content(),expected);
+  await act(async()=>root.render(null));await render(false);
+  assert.equal(content(),expected);
+ });
+ await test('Cmd+Shift+V keeps bare URLs clean and preserves bracketed autolinks and table cells',async()=>{
+  await setSource('');
+  mockClipboard='Channel portal: https://8.217.182.56:12281/';
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(),'Channel portal: https://8.217.182.56:12281/');
+  await act(async()=>{app.getVisualEditor().navigate(1,1);await pause(30);});
+  assert.equal(document.querySelector('.ProseMirror a')?.getAttribute('href'),'https://8.217.182.56:12281/');
+  await act(async()=>{app.getVisualEditor().prefix('- ');await pause(30);});
+  assert.equal(content(),'* Channel portal: https://8.217.182.56:12281/');
+  await setSource('Link: <https://example.com>');
+  await act(async()=>{app.getVisualEditor().prefix('- ');await pause(30);});
+  assert.equal(content(),'* Link: <https://example.com>','explicit bracketed autolinks stay bracketed');
+  await setSource('中文');
+  await act(async()=>{app.getVisualEditor().navigate(1,1);await pause(20);});
+  mockClipboard='https://8.217.182.56:12281/';
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(),'<https://8.217.182.56:12281/>中文','bare url before CJK falls back to autolink brackets');
+  await setSource('| A | B |\n| --- | --- |\n| x | y |\n');
+  await act(async()=>{app.getVisualEditor().navigate(3,3,{length:1});await pause(30);});
+  mockClipboard='`Cmd+P`\thttps://8.217.182.56:12281/';
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.match(content(),/`Cmd\+P`\thttps:\/\/8\.217\.182\.56:12281\//);
+  assert.ok(!content().includes('https\\://')&&!content().includes('\\`'));
+ });
+ await test('external rich HTML and plain paste do not emit <br /> spacer lines',async()=>{
+  const plain=[
+   'Admin URL: https://811.217.182.56:18081/',
+   'Admin username: xxx-admin',
+   'Admin password: xxx-xxx',
+   '',
+   'Channel portal: https://8.217.182.56:12281/',
+   'Leader username: xx-xx',
+   'Leader password: xxx',
+   'App channel code: xx',
+  ].join('\n');
+  const expected=[
+   'Admin URL: https://811.217.182.56:18081/',
+   'Admin username: xxx-admin',
+   'Admin password: xxx-xxx',
+   'Channel portal: https://8.217.182.56:12281/',
+   'Leader username: xx-xx',
+   'Leader password: xxx',
+   'App channel code: xx',
+  ].join('\n\n');
+  const htmlVariants=[
+   ['p+p(br) spacers', [
+    '<p>Admin URL: <a href="https://811.217.182.56:18081/">https://811.217.182.56:18081/</a></p><p><br></p>',
+    '<p>Admin username: xxx-admin</p><p><br></p>',
+    '<p>Admin password: xxx-xxx</p><p><br></p><p><br></p>',
+    '<p>Channel portal: <a href="https://8.217.182.56:12281/">https://8.217.182.56:12281/</a></p><p><br></p>',
+    '<p>Leader username: xx-xx</p><p><br></p>',
+    '<p>Leader password: xxx</p><p><br></p>',
+    '<p>App channel code: xx</p>',
+   ].join('')],
+   ['p+p(span(br)) spacers', [
+    '<p><span>Admin URL: <a href="https://811.217.182.56:18081/">https://811.217.182.56:18081/</a></span></p><p><span><br></span></p>',
+    '<p><span>Admin username: xxx-admin</span></p><p><span>&nbsp;</span></p>',
+    '<p><span>Admin password: xxx-xxx</span></p><p><span><br></span></p><p><span><br></span></p>',
+    '<p><span>Channel portal: <a href="https://8.217.182.56:12281/">https://8.217.182.56:12281/</a></span></p><p><span><br></span></p>',
+    '<p><span>Leader username: xx-xx</span></p><p><span><br></span></p>',
+    '<p><span>Leader password: xxx</span></p><p><span><br></span></p>',
+    '<p><span>App channel code: xx</span></p>',
+   ].join('')],
+   ['inter-block br', [
+    '<div>Admin URL: <a href="https://811.217.182.56:18081/">https://811.217.182.56:18081/</a></div><br>',
+    '<div>Admin username: xxx-admin</div><br>',
+    '<div>Admin password: xxx-xxx</div><br><br>',
+    '<div>Channel portal: <a href="https://8.217.182.56:12281/">https://8.217.182.56:12281/</a></div><br>',
+    '<div>Leader username: xx-xx</div><br>',
+    '<div>Leader password: xxx</div><br>',
+    '<div>App channel code: xx</div>',
+   ].join('')],
+   ['plain text Cmd+V', ''],
+  ];
+  for (const [label,html] of htmlVariants) {
+   await setSource('');
+   app.getVisualEditor().focus();
+   await act(async()=>{
+    const paste=new Event('paste',{bubbles:true,cancelable:true});
+    Object.defineProperty(paste,'clipboardData',{value:{getData:type=>type==='text/html'?html:type==='text/plain'?plain:''}});
+    document.querySelector('.ProseMirror').dispatchEvent(paste);
+    await pause(50);
+   });
+   assert.equal(content(),expected,label);
+   assert.ok(!content().includes('<br'),`${label} must not emit <br>`);
+   await act(async()=>app.markdownHistory());assert.equal(content(),'',`${label} undo`);
+  }
+  await setSource('');
+  mockClipboard=plain;
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(),expected,'Cmd+Shift+V credentials');
+ });
+ await test('clipboard cleanup preserves inline breaks, tables, pre blocks, and structured Markdown',async()=>{
+  const pasteHtml=async html=>{
+   await setSource('');
+   app.getVisualEditor().focus();
+   await act(async()=>{
+    const paste=new Event('paste',{bubbles:true,cancelable:true});
+    Object.defineProperty(paste,'clipboardData',{value:{getData:type=>type==='text/html'?html:type==='text/plain'?'fallback':''}});
+    document.querySelector('.ProseMirror').dispatchEvent(paste);
+    await pause(50);
+   });
+  };
+  await pasteHtml('<p>Line 1<br>Line 2</p>');
+  assert.equal(content(),'Line 1\\\nLine 2','intentional inline <br> stays intact');
+  await pasteHtml('<pre><code>line 1\n\nline 2</code></pre>');
+  assert.equal(content(),'```\nline 1\n\nline 2\n```','blank lines in <pre> stay intact');
+  await pasteHtml('<table><tr><td>A</td><td></td></tr><tr><td>1</td><td>2</td></tr></table>');
+  assert.match(content(),/\| A\s+\|\s+\|/);
+  await setSource('');
+  mockClipboard='```js\nconst a = 1;\nconst b = 2;\n```';
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(),'```js\nconst a = 1;\nconst b = 2;\n```','structured code fence via Cmd+Shift+V');
+  await setSource('Start');
+  await act(async()=>{app.getVisualEditor().navigate(1,6);await pause(20);});
+  mockClipboard='\n`Next` line';
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(),'Start\n\n`Next` line','leading newline starts a new paragraph');
+ });
+ await test('horizontal paste & escape audit: neutral colors, VS Code prose, currency/tilde, table breaks, and middle Enter',async()=>{
+  const pasteData=async data=>{
+   app.getVisualEditor().focus();
+   await act(async()=>{
+    const paste=new Event('paste',{bubbles:true,cancelable:true});
+    Object.defineProperty(paste,'clipboardData',{value:{getData:type=>data[type]??''}});
+    document.querySelector('.ProseMirror').dispatchEvent(paste);
+    await pause(50);
+   });
+  };
+  await setSource('');
+  await pasteData({
+   'text/plain':'Admin URL: https://811.217.182.56:18081/\nImportant',
+   'text/html':'<div><span style="color: rgb(31, 35, 40); background-color: transparent;">Admin URL: </span><a href="https://811.217.182.56:18081/" style="color: rgb(9, 105, 218);"> https://811.217.182.56:18081/ </a></div><div><span style="color: rgb(224, 49, 49); background-color: rgb(255, 255, 255);">Important</span></div>',
+  });
+  assert.equal(content(),'Admin URL: https://811.217.182.56:18081/\n\n<span style="color:#e03131">Important</span>','strips default page theme colors while keeping chromatic highlights as hex');
+  await setSource('');
+  await pasteData({
+   'text/plain':'Dark',
+   'text/html':'<p data-pm-slice="1 1 []"><span style="color: rgb(34, 34, 34);">Dark</span></p>',
+  });
+  assert.equal(content(),'<span style="color:#222222">Dark</span>','internal ProseMirror copy preserves grayscale palette as hex');
+  await setSource('');
+  await pasteData({
+   'text/plain':'`Cmd/Ctrl+P` 搜索文件\nChannel portal: https://8.217.182.56:12281/',
+   'vscode-editor-data':JSON.stringify({version:1,mode:'markdown'}),
+   'text/html':'<div style="color:#d4d4d4;background:#1e1e1e">`Cmd/Ctrl+P` 搜索文件</div>',
+  });
+  assert.equal(content(),'`Cmd/Ctrl+P` 搜索文件\n\nChannel portal: https://8.217.182.56:12281/','VS Code markdown tab does not wrap in a code fence');
+  await setSource('');
+  await pasteData({
+   'text/plain':'const x = 1;',
+   'vscode-editor-data':JSON.stringify({version:1,mode:'typescript'}),
+   'text/html':'<div>const x = 1;</div>',
+  });
+  assert.equal(content(),'```typescript\nconst x = 1;\n```','VS Code code tab still creates a fenced code block');
+  await setSource('');
+  mockClipboard='价格 $100，每月 $1.1–2.7 万，范围 1~2 天，约 ~50% 左右';
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(),'价格 $100，每月 $1.1–2.7 万，范围 1~2 天，约 ~50% 左右','currency dollars and lone range tildes stay unescaped');
+  await setSource('| A | B |\n| --- | --- |\n| x | y |\n');
+  await act(async()=>{app.getVisualEditor().navigate(3,3,{length:1});await pause(30);});
+  await pasteData({'text/plain':'Line 1\nLine 2'});
+  assert.match(content(),/\| Line 1<br>Line 2 \|/,'table cell plain multiline paste uses single <br>');
+  assert.ok(!content().includes('<br><br>'));
+  await setSource('Para 1\n\nPara 2');
+  await act(async()=>{app.getVisualEditor().navigate(1,7);await pause(20);});
+  await act(async()=>{document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));await pause(20);});
+  assert.equal(content(),'Para 1\n\n\n\nPara 2','Enter between paragraphs inserts one clean blank gap');
+  await act(async()=>{app.getVisualEditor().insert('Middle',false);await pause(20);});
+  assert.equal(content(),'Para 1\n\nMiddle\n\nPara 2','typing into middle paragraph leaves exact single blank lines');
+  await act(async()=>{app.markdownHistory();await pause(20);});
+  assert.equal(content(),'Para 1\n\n\n\nPara 2');
+  await act(async()=>{app.markdownHistory();await pause(20);});
+  assert.equal(content(),'Para 1\n\nPara 2');
+ });
  await test('dollar amounts among colored spans do not force the paragraph into source mode',async()=>{
   const fixture='<br />\r\n\r\n首期自建 **容量**，每月<font color="red">$1.1–2.7 万</font>，外采（$2.5 万/月）。<font color="red">待询价</font>。';
   await setSource(fixture);

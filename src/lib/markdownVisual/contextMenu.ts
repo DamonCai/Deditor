@@ -3,11 +3,12 @@ import { isWindowCloseCommitted } from "../windowCloseGuard";
 import { $prose } from '@milkdown/kit/utils';
 import { Plugin, AllSelection, Selection } from '@milkdown/kit/prose/state';
 import { EditorView as CodeView } from '@codemirror/view';
-import { serializerCtx } from '@milkdown/kit/core';
+import { parserCtx, serializerCtx } from '@milkdown/kit/core';
 import { tStatic } from '../i18n';
 import { markdownHistory } from '../markdownHistory';
-import { clipboardPayload } from './clipboardFormats';
+import { clipboardPayload, insertPlainText } from './clipboardFormats';
 import { writeMarkdownClipboard } from '../markdownClipboard';
+import { normalizeMarkdownFences } from '../markdownFence';
 import { showError } from '../feedback';
 
 /** WebKit's native menu follows the OS language, so editing uses application actions. */
@@ -76,7 +77,7 @@ export const markdownContextMenu = (tabId: string, enabled: () => boolean) => $p
         if (!guard()) return; focus();
         if (cm && text) cm.dispatch({ changes: { from: cmState!.selection.main.from, to: cmState!.selection.main.to, insert: text }, selection: { anchor: cmState!.selection.main.from + text.length }, userEvent: 'input.paste' });
         else if (html) view.pasteHTML(html);
-        else if (text) view.pasteText(text);
+        else if (text) insertPlainText(view, text, value => ctx.get(parserCtx)(normalizeMarkdownFences(value)));
       }, readonly);
       separator();
       action('editor.selectAll', () => {

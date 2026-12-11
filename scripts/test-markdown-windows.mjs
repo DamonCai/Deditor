@@ -74,13 +74,13 @@ try {
     await key('y', {ctrlKey: true, code: 'KeyY'});
     assert.equal(content(), formatted);
   });
-  await test('Ctrl+Shift+V normalizes Windows CRLF while preserving literal syntax', async () => {
+  await test('Ctrl+Shift+V normalizes Windows CRLF and pastes Markdown/URLs without spurious escapes', async () => {
     await source('Start\n');
     await act(async () => app.getVisualEditor().navigate(1, 6));
-    clipboard = '  a_b &copy;\r\n**literal**\r中文';
+    clipboard = '  a_b\r\n`Cmd/Ctrl+P` = ok\rChannel portal: https://8.217.182.56:12281/';
     await key('V', {ctrlKey: true, shiftKey: true, code: 'KeyV'});
-    assert.equal(app.getVisualEditor().clipboard().text, 'Start  a_b &copy;\n**literal**\n中文');
-    assert.equal(editor().querySelector('strong'), null);
+    assert.equal(content(), 'Start  a_b\n\n`Cmd/Ctrl+P` = ok\n\nChannel portal: https://8.217.182.56:12281/\n');
+    assert.equal(editor().querySelector('code')?.textContent, 'Cmd/Ctrl+P');
     await key('z', {ctrlKey: true, code: 'KeyZ'});
     assert.equal(content(), 'Start\n');
   });

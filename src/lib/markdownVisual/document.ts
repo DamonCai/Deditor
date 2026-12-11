@@ -310,7 +310,7 @@ export class MarkdownDocument {
     }
     let replacement = parts.join(eol + eol), leading = "", trailing = "";
     if (oldEnd === first && changed.length) {
-      if (from > 0 && (!replacement || !this.source.slice(0, from).endsWith(eol + eol))) leading = eol + eol;
+      if (from > 0 && (!this.source.slice(0, from).endsWith(eol + eol) || !replacement && from === this.source.length)) leading = eol + eol;
       if (from < this.source.length) trailing = eol + eol;
     }
     replacement = leading + replacement + trailing;

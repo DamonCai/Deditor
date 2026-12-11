@@ -3,12 +3,51 @@ import { remarkStringifyOptionsCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { decodeHTMLStrict } from "entities";
 import type { SourceNode } from "./document";
+import { parseSourceSyntax } from "./sourceSyntax";
 const tags: Record<string, string> = { deditor_underline: "u", deditor_sup: "sup", deditor_sub: "sub" };
 const kinds = ["deditor_color", "deditor_background", ...Object.keys(tags)];
 const safeInlineTags = new Set(["span", "mark", "kbd", "b", "strong", "i", "em", "s", "del", "small", "abbr", "cite", "q", "time", "ins", "u", "sup", "sub"]);
 const legacyFontColor = /^<font\s+color\s*=\s*(?:"[^"]+"|'[^']+'|[^\s<>"'=]+)\s*>$/i;
+const bareLinkDisallowed = new Set(["autolink", "link", "image", "label", "reference", "destinationLiteral", "destinationRaw"]);
+const ignoredCssColors = new Set(["transparent", "inherit", "initial", "unset", "revert", "revert-layer", "currentcolor", "windowtext", "canvas", "canvastext"]);
+
+/** Convert valid CSS rgb/rgba/hex colors to `#rrggbb`; return null for transparent/inherited keywords. */
+export function normalizeInlineColor(raw: string): string | null {
+  const value = raw.trim();
+  if (!value || ignoredCssColors.has(value.toLowerCase())) return null;
+  const hex3 = value.match(/^#([\da-f])([\da-f])([\da-f])$/i);
+  if (hex3) return `#${hex3[1]}${hex3[1]}${hex3[2]}${hex3[2]}${hex3[3]}${hex3[3]}`.toLowerCase();
+  const hex6 = value.match(/^#([\da-f]{6})(?:([\da-f]{2}))?$/i);
+  if (hex6) return hex6[2] && parseInt(hex6[2], 16) <= 12 ? null : `#${hex6[1]}`.toLowerCase();
+  const rgb = value.match(/^rgba?\(\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/i);
+  if (rgb) {
+    if (rgb[4] !== undefined) {
+      const alpha = Number(rgb[4]) / (rgb[5] ? 100 : 1);
+      if (!Number.isFinite(alpha) || alpha <= 0.05) return null;
+    }
+    const hex = [rgb[1], rgb[2], rgb[3]].map(part => Math.max(0, Math.min(255, Number(part))).toString(16).padStart(2, "0")).join("");
+    return `#${hex}`;
+  }
+  return value;
+}
+
 function opening(kind: string, color: string) {
   return tags[kind] ? `<${tags[kind]}>` : `<span style="${kind === "deditor_color" ? "color" : "background"}:${color}">`;
+}
+function isSafeBareAutolink(value: string, url: string, before: string, after: string, stack: readonly string[]): boolean {
+  if (!value || stack.some(name => bareLinkDisallowed.has(name))) return false;
+  if (/[\s<>[\]|`\\]/.test(value)) return false;
+  if (before) {
+    if (/[\\<]$/.test(before)) return false;
+    if (/^https?:\/\//i.test(value) && /[A-Za-z]$/.test(before)) return false;
+    if (/^www\./i.test(value) && !/[\s(*_[\]~]$/.test(before)) return false;
+    if (url.startsWith("mailto:") && /[\/+\-._A-Za-z0-9]$/.test(before)) return false;
+  }
+  if (after && !/^[ \t\r\n|]/.test(after) && !(after === ")" && !value.includes("("))) return false;
+  const parsed = parseSourceSyntax(value);
+  const paragraph = parsed.children?.length === 1 && parsed.children[0].type === "paragraph" ? parsed.children[0] : null;
+  const link = paragraph?.children?.length === 1 && paragraph.children[0].type === "link" ? paragraph.children[0] as SourceNode & { url?: string } : null;
+  return !!link && link.url === url && link.children?.length === 1 && link.children[0].type === "text" && link.children[0].value === value;
 }
 export function inlineHtmlMarks(tree: SourceNode) {
   if (!tree.children) return;
@@ -40,7 +79,7 @@ export function inlineHtmlMarks(tree: SourceNode) {
 export const inlineSchemas = kinds.map(kind => $markSchema(kind, () => ({
   attrs: { color: { default: "#000000" } },
   parseDOM: tags[kind] ? [{ tag: tags[kind] }] : [{ tag: 'span[style]', getAttrs: (dom: HTMLElement) => {
-    const color = kind === "deditor_color" ? dom.style.color : dom.style.backgroundColor;
+    const color = normalizeInlineColor(kind === "deditor_color" ? dom.style.color : dom.style.backgroundColor);
     return color ? { color } : false;
   } }],
   toDOM: mark => tags[kind] ? [tags[kind], 0] : ["span", { style: `${kind === "deditor_color" ? "color" : "background"}:${mark.attrs.color}` }, 0],
@@ -69,19 +108,135 @@ export const faithfulInlineHtml = $markSchema("deditor_html", () => ({
   toMarkdown: { match: mark => mark.type.name === "deditor_html", runner: (state, mark) => { state.withMark(mark, "deditor_html", undefined, { opening: mark.attrs.opening }); } },
 }));
 // Keep text serialization readable when a block changes shape. Intraword
-// underscores cannot form emphasis; ampersands need escaping only for entities.
-export function plainUnneededTextEscapes(value: string) {
-  const plain = value.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, "_");
-  return plain
-    .replace(/(?<!\\)\\&/g, (escape, offset: number) => {
-      const entity = plain.slice(offset + 1).match(/^&(?:#[xX][\da-fA-F]+|#\d+|[A-Za-z][A-Za-z\d]*);/)?.[0];
-      return entity && decodeHTMLStrict(entity) !== entity ? escape : "&";
-    });
+// underscores cannot form emphasis; ampersands need escaping only for entities;
+// lone `=` cannot form `==highlight==` or a setext underline; lone `~` inside a
+// whitespace-bounded token cannot form `~~strike~~` or `~sub~`; non-URL `.`,
+// `:` and `@` cannot trigger GFM autolinks; single or all-currency `$` cannot
+// form inline math under remarkCurrencyMath / markdown-it-katex.
+function blockAllowsPlainDollars(parent: unknown): boolean {
+  const block = parent as { type?: string; children?: SourceNode[] } | undefined;
+  if (!block || !["paragraph", "heading", "tableCell"].includes(block.type ?? "")) return false;
+  let total = 0, allCurrency = true, hasMath = false;
+  const walk = (node: SourceNode) => {
+    if (node.type === "inlineMath" || node.type === "math") { hasMath = true; return; }
+    if (node.type === "inlineCode" || node.type === "code" || node.type === "html") return;
+    if (node.type === "text" && node.value) {
+      const value = node.value;
+      for (let i = 0; i < value.length; i++) {
+        if (value[i] !== "$") continue;
+        total++;
+        const prev = i > 0 ? value[i - 1] : "";
+        const next = i + 1 < value.length ? value[i + 1] : "";
+        if (prev === "$" || next === "$" || !/[0-9]/.test(next)) allCurrency = false;
+      }
+    }
+    node.children?.forEach(walk);
+  };
+  block.children?.forEach(walk);
+  return !hasMath && total > 0 && (total === 1 || allCurrency);
 }
+export function plainUnneededTextEscapes(value: string, before = "", after = "", plainDollars = false) {
+  let plain = value.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, "_");
+  plain = plain.replace(/(?<!\\)\\&/g, (escape, offset: number) => {
+    const tail = plain.slice(offset + 1);
+    const entity = tail.match(/^&(?:#[xX][\da-fA-F]+|#\d+|[A-Za-z][A-Za-z\d]*);/)?.[0];
+    if (entity && decodeHTMLStrict(entity) !== entity) return escape;
+    if (offset + 2 === plain.length && /[#A-Za-z]/.test(after)) return escape;
+    return "&";
+  });
+  plain = plain.replace(/(?<!\\)\\=/g, (escape, offset: number) => {
+    const left = plain.slice(0, offset);
+    const atLineStart = offset === 0
+      ? before === "" || /[\r\n]/.test(before)
+      : /[\r\n][ \t]*$/.test(left) || (before === "" || /[\r\n]/.test(before)) && /^[ \t]*$/.test(left);
+    if (atLineStart || (offset === 0 ? before === "=" : left.endsWith("="))) return escape;
+    const right = plain.slice(offset + 2);
+    if (right ? right.startsWith("=") || right.startsWith("\\=") : after === "=") return escape;
+    return "=";
+  });
+  plain = plain.replace(/(?<!\\)\\~/g, (escape, offset: number) => {
+    const left = plain.slice(0, offset);
+    const atLineStart = offset === 0
+      ? before === "" || /[\r\n]/.test(before)
+      : /[\r\n][ \t]*$/.test(left) || (before === "" || /[\r\n]/.test(before)) && /^[ \t]*$/.test(left);
+    if (atLineStart || (offset === 0 ? before === "~" : left.endsWith("~"))) return escape;
+    const right = plain.slice(offset + 2);
+    if (right ? right.startsWith("~") || right.startsWith("\\~") : after === "~") return escape;
+    let start = offset;
+    while (start > 0 && !/\s/.test(plain[start - 1])) {
+      if (plain[start - 1] === "~") return escape;
+      start--;
+    }
+    if (start === 0 && before && !/\s/.test(before)) return escape;
+    let end = offset + 2;
+    while (end < plain.length && !/\s/.test(plain[end])) {
+      if (plain[end] === "~") return escape;
+      end++;
+    }
+    if (end === plain.length && after && !/\s/.test(after)) return escape;
+    return "~";
+  });
+  if (plainDollars) {
+    plain = plain.replace(/(?<!\\)\\\$/g, (escape, offset: number) => {
+      const left = plain.slice(0, offset);
+      const right = plain.slice(offset + 2);
+      if ((offset === 0 ? before === "$" : left.endsWith("$")) || (right ? right.startsWith("$") || right.startsWith("\\$") : after === "$")) return escape;
+      return "$";
+    });
+  }
+  plain = plain.replace(/(?<!\\)\\\./g, (escape, offset: number) => {
+    if (offset === 0 || !/[Ww]/.test(plain[offset - 1])) return escape;
+    const prefix = before + plain.slice(0, offset);
+    if (/(?:^|[^A-Za-z\d])www$/i.test(prefix) || offset < 3 && /(?:^|[^A-Za-z\d])w{1,3}$/i.test(prefix)) return escape;
+    return ".";
+  });
+  plain = plain.replace(/(?<!\\)\\:/g, (escape, offset: number) => {
+    const right = plain.slice(offset + 2);
+    if (right ? !right.startsWith("//") && !(right === "/" && after === "/") : after !== "/") return ":";
+    const prefix = before + plain.slice(0, offset);
+    if (/(?:^|[^A-Za-z])https?$/i.test(prefix) || offset < 5 && /^(?:h|ht|htt|http|https|t|tt|ttp|ttps|tp|tps|p|ps|s)$/i.test(plain.slice(0, offset)) && /[A-Za-z]/.test(before)) return escape;
+    return ":";
+  });
+  plain = plain.replace(/(?<!\\)\\@/g, (escape, offset: number) => {
+    const right = plain.slice(offset + 2);
+    if (/^[-\w]+(?:\.[-\w]+)+/.test(right + after)) return escape;
+    if (!right || /^[-\w]+$/.test(right) && /[-.\w]/.test(after)) return escape;
+    return "@";
+  });
+  return plain;
+}
+type BareLinkNode = { type: string; url: string; title?: string | null; children?: { type: string; value?: string }[] };
+type StringifyState = {
+  stack: string[];
+  safe: (value: string, info: { before?: string; after?: string }) => string;
+  containerPhrasing: (node: unknown, info: unknown) => string;
+  handle: (node: unknown, parent: unknown, state: StringifyState, info: unknown) => string;
+};
+const bareLinkHandler = Object.assign(
+  (node: BareLinkNode, parent: unknown, state: StringifyState, info: { before?: string; after?: string }) => {
+    const value = node.children?.length === 1 && node.children[0].type === "text" ? node.children[0].value ?? "" : "";
+    if (!node.title && isSafeBareAutolink(value, node.url, info.before ?? "", info.after ?? "", state.stack)) return value;
+    return state.handle({ ...node, type: "link" }, parent, state, info);
+  },
+  {
+    peek(node: BareLinkNode) {
+      const value = node.children?.length === 1 && node.children[0].type === "text" ? node.children[0].value ?? "" : "";
+      if (!node.title && value && !/[\s<>[\]|`\\]/.test(value) && (node.url === value || node.url === `http://${value}` || node.url === `mailto:${value}`)) {
+        return value.charAt(0);
+      }
+      return "<";
+    },
+  },
+);
 export function configureInlineSerialization(ctx: Ctx) {
   ctx.update(remarkStringifyOptionsCtx, prev => ({ ...prev, handlers: { ...prev.handlers,
     text: (node, parent, state, info) => plainUnneededTextEscapes(
-      prev.handlers?.text?.(node, parent, state, info) ?? state.safe(node.value, info)),
+      prev.handlers?.text?.(node, parent, state, info) ?? state.safe(node.value, info),
+      info?.before ?? "",
+      info?.after ?? "",
+      blockAllowsPlainDollars(parent),
+    ),
+    deditor_bare_link: bareLinkHandler,
     deditor_html: (node: { opening: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => node.opening + state.containerPhrasing(node, info) + `</${node.opening.match(/^<([a-z]+)/i)?.[1] ?? "span"}>`,
     ...Object.fromEntries(kinds.map(kind => [kind, (node: { color: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => opening(kind, node.color) + state.containerPhrasing(node, info) + `</${tags[kind] ?? "span"}>`])),
   } }));
