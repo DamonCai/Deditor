@@ -8,6 +8,7 @@ import sup from "markdown-it-sup";
 import { markdownEmoji } from "./markdownShorthand";
 import footnote from "markdown-it-footnote";
 import { markdownExtensions } from "./markdownExtensions";
+import { markdownCjkEmphasis } from "./markdownEmphasis";
 import MarkdownIt from "markdown-it";
 import anchor from "markdown-it-anchor";
 import taskLists from "markdown-it-task-lists";
@@ -144,6 +145,7 @@ md.use(taskLists, { enabled: false });
 md.use(markdownTaskIndent);
 md.use(footnote);
 md.use(mark).use(sub).use(sup).use(markdownEmoji);
+md.use(markdownCjkEmphasis);
 md.use(markdownExtensions);
 // Both hosts use separate editable-sized footer items. Backlinks live outside
 // the content boundary, so changing footnote prose never mutates view-owned links.

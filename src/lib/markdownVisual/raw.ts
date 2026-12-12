@@ -8,10 +8,12 @@ import { inlineHtmlMarks } from "./inline";
 import { referenceLinks } from "./references";
 import { $nodeSchema, $remark } from "@milkdown/kit/utils";
 import remarkFrontmatter from "remark-frontmatter";
+import { remarkCjkEmphasis } from "./cjkEmphasis";
 import { remarkCurrencyMath } from "./currencyMath";
 import { protectedTree, type SourceNode } from "./document";
 export const frontmatter = $remark("deditorFrontmatter", () => remarkFrontmatter, ["yaml", "toml"]);
 export const currencyMath = $remark("deditorCurrencyMath", () => remarkCurrencyMath);
+export const cjkEmphasis = $remark("deditorCjkEmphasis", () => remarkCjkEmphasis);
 export function rawRemark(mdx: boolean) {
   return $remark("deditorPreserve", () => () => (tree: unknown, file: { value: unknown }) => {
     editableBlockTree(tree as SourceNode, String(file.value));

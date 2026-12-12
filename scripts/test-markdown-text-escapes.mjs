@@ -7,6 +7,7 @@ import { remarkMark } from 'remark-mark-highlight';
 import remarkStringify from 'remark-stringify';
 import { configureInlineSerialization } from '../src/lib/markdownVisual/inline.ts';
 import { remarkCurrencyMath } from '../src/lib/markdownVisual/currencyMath.ts';
+import { remarkCjkEmphasis } from '../src/lib/markdownVisual/cjkEmphasis.ts';
 import { remarkShorthand } from '../src/lib/markdownShorthand.ts';
 
 const originalOptions = {
@@ -45,7 +46,7 @@ for (const [name, value, expected] of [
   assert.equal(parsed.children[0].children[0].children[0].children[0].value, value, `${name} round trip`);
 }
 
-const gfm = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).use(remarkMath).use(remarkCurrencyMath).use(remarkMark).use(remarkShorthand).use(remarkStringify, options);
+const gfm = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).use(remarkMath).use(remarkCurrencyMath).use(remarkMark).use(remarkShorthand).use(remarkCjkEmphasis).use(remarkStringify, options);
 const sample = 'AT&T a_b';
 const text = { type: 'text', value: sample };
 for (const [name, block] of [
@@ -106,10 +107,33 @@ for (const [name, children, expected] of [
   assert.equal(markdown, expected, name);
 }
 
+for (const [name, md] of [
+  ['CJK bold ending with fullwidth period before CJK', '**可信度：高（仅限 ASN 级）。**数据来自 Cloudflare'],
+  ['CJK bold ending with fullwidth period before ASCII', '**可信度：高（仅限 ASN 级）。**Cloudflare'],
+  ['CJK bold with opening/closing fullwidth parens', '数据**（仅限 ASN 级）**后续'],
+  ['CJK bold ending with ASCII paren before CJK', '**ASN (v4)**数据'],
+  ['CJK italic ending with fullwidth period', '*可信度：高。*数据'],
+  ['CJK bold+italic ending with fullwidth period', '***可信度：高。***数据'],
+  ['CJK strikethrough ending with fullwidth period', '~~可信度：高。~~数据'],
+  ['CJK highlight ending with fullwidth period', '==可信度：高。==数据'],
+  ['CJK astral ideograph + period', '**𠀀。**𠀁'],
+  ['CJK emoji before ideograph', '**重点🔥**数据'],
+]) {
+  const parsed = gfm.parse(md);
+  const serialized = gfm.stringify(parsed).trimEnd();
+  assert.equal(serialized, md, `${name} serializes without entity corruption`);
+  assert.ok(!serialized.includes('&#x'), `${name} has no character reference encoding`);
+}
+assert.equal(
+  gfm.stringify({ type: 'root', children: [{ type: 'paragraph', children: [{ type: 'strong', children: [{ type: 'text', value: 'foo(bar)' }] }, { type: 'text', value: 'baz' }] }] }),
+  '**foo(bar)**&#x62;az\n',
+  'pure ASCII punctuation before letter still encodes outer letter for CommonMark safety',
+);
+
 // Compare syntax trees, not just visible text: escaping must not introduce or
 // remove links, emphasis, HTML or other nodes. Some GFM autolinks are already
 // normalized by the upstream handler, so compare its parse as the baseline.
-const baseline = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).use(remarkMath).use(remarkCurrencyMath).use(remarkMark).use(remarkShorthand).use(remarkStringify, originalOptions);
+const baseline = unified().use(remarkParse).use(remarkGfm, { singleTilde: false }).use(remarkMath).use(remarkCurrencyMath).use(remarkMark).use(remarkShorthand).use(remarkCjkEmphasis).use(remarkStringify, originalOptions);
 const normalized = tree => JSON.stringify(tree, (key, value) => key === 'position' ? undefined : value);
 let combinations = 0;
 const atoms = ['a', 'b', '_', '&', '=', '==', '~', '~~', '$5', '$x', String.fromCharCode(92), 'copy;', 'amp;', '<', '>', '*', '中文', 'www.x.com', 'new.txt', 'https://x.com', 'ftp://x.com', '&#65;', 'a@b.com', 'foo@bar'];
@@ -121,13 +145,14 @@ const compare = tree => {
 for (const a of atoms) for (const b of atoms) for (const c of atoms) {
   compare({type:'root', children:[{type:'paragraph', children:[{type:'text', value:a+b+c}]}]});
 }
-for (const value of ['a_b', 'AT&T', '&copy;', '&copy', '\\&copy;', 'a_b_c', 'a_中文_3', '&#00000065;', '&#x0000041;', '&unknown;', 'a_\\_b', 'a_&amp;', '&NewLine;', 'a = b', 'a==b', '=x', '1~2', 'H~2~O', '~~x~~', '$5', '$5 $10', '$x$', 'new.txt', 'ftp://x.com', 'foo@bar']) {
+for (const value of ['a_b', 'AT&T', '&copy;', '&copy', '\\&copy;', 'a_b_c', 'a_中文_3', '&#00000065;', '&#x0000041;', '&unknown;', 'a_\\_b', 'a_&amp;', '&NewLine;', 'a = b', 'a==b', '=x', '1~2', 'H~2~O', '~~x~~', '$5', '$5 $10', '$x$', 'new.txt', 'ftp://x.com', 'foo@bar', '可信度：高（仅限 ASN 级）。', '（仅限 ASN 级）', 'ASN (v4)']) {
   for (const type of ['strong', 'emphasis', 'delete', 'link']) {
-    for (const before of ['a', '_', '&', '=', '~', '$', String.fromCharCode(92), '']) for (const after of ['b', '_', '=', '~', '$', 'copy;', String.fromCharCode(92), '']) {
+    for (const before of ['a', '_', '&', '=', '~', '$', String.fromCharCode(92), '中文', '']) for (const after of ['b', '_', '=', '~', '$', 'copy;', String.fromCharCode(92), '数据', '']) {
       const marked = {type, children:[{type:'text', value}]};
       if (type === 'link') Object.assign(marked, {url:'https://example.com', title:null});
-      compare({type:'root', children:[{type:'paragraph', children:[{type:'text', value:before}, marked, {type:'text', value:after}]}]});
+      const children = [...(before ? [{type:'text', value:before}] : []), marked, ...(after ? [{type:'text', value:after}] : [])];
+      compare({type:'root', children:[{type:'paragraph', children}]});
     }
   }
 }
-console.log(`plain text serialization: 16 list cases, 4 block types, 14 extra cases, 5 bare link cases and ${combinations} semantic comparisons passed`);
+console.log(`plain text serialization: 16 list cases, 4 block types, 14 extra cases, 5 bare link cases, 11 CJK emphasis cases and ${combinations} semantic comparisons passed`);

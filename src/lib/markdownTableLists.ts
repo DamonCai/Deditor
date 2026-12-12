@@ -1,10 +1,9 @@
 import { backgroundPrefix, backgroundStyle } from "./markdownBackground";
 import type MarkdownIt from "markdown-it";
 import type Token from "markdown-it/lib/token.mjs";
-import { tableCellSource, tableListStart, tableCjkStrongAt } from "./markdownTableSyntax";
+import { tableCellSource, tableListStart } from "./markdownTableSyntax";
 
 const cellBreaks = Symbol("table-list-breaks");
-const tableInline = Symbol("table-inline");
 const LIST_TOKENS = new Set([
   "bullet_list_open", "bullet_list_close", "ordered_list_open", "ordered_list_close",
   "list_item_open", "list_item_close", "paragraph_open", "paragraph_close", "inline",
@@ -12,27 +11,14 @@ const LIST_TOKENS = new Set([
 
 /** Extend pipe-table cells with lists, including items separated by HTML breaks. */
 export function markdownTableLists(md: MarkdownIt): void {
-  md.inline.ruler.before("emphasis", "table_cjk_strong", (state, silent) => {
-    if (!state.env[tableInline]) return false;
-    const match = tableCjkStrongAt(state.src, state.pos);
-    if (!match) return false;
-    if (!silent) {
-      state.push("strong_open", "strong", 1).markup = "**";
-      state.push("text", "", 0).content = match.label;
-      state.push("strong_close", "strong", -1).markup = "**";
-    }
-    state.pos += match.length; return true;
-  });
-  // Same inline pass as markdown-it, with the cell context kept local.
+  // Same inline pass as markdown-it, with soft breaks inside cells rendered as <br>.
   md.core.ruler.at("inline", state => {
     let inCell = false;
     for (const token of state.tokens) {
       if (token.type === "td_open" || token.type === "th_open") inCell = true;
       if (token.type === "inline") {
         token.children = [];
-        const previous = state.env[tableInline]; state.env[tableInline] = inCell;
-        try { state.md.inline.parse(token.content, state.md, state.env, token.children); }
-        finally { if (previous === undefined) delete state.env[tableInline]; else state.env[tableInline] = previous; }
+        state.md.inline.parse(token.content, state.md, state.env, token.children);
         if (inCell) for (const child of token.children) if (child.type === "softbreak") { child.type = "hardbreak"; child.tag = "br"; }
       }
       if (token.type === "td_close" || token.type === "th_close") inCell = false;

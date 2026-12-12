@@ -124,11 +124,12 @@ const cmMakefile = () => import("./textLanguages").then((m) => m.makefileLanguag
 // @codemirror/lang-markdown drags @lezer/markdown (~85 KB) + @lezer/common.
 // Lazy-import on demand so the cold bundle doesn't include it.
 const cmMarkdown = async () => {
-  const [{ markdown, markdownLanguage }, { languages: codeLangs }] = await Promise.all([
+  const [{ markdown, markdownLanguage }, { languages: codeLangs }, { cjkMarkdownExtension }] = await Promise.all([
     import("@codemirror/lang-markdown"),
     import("@codemirror/language-data"),
+    import("./markdownEmphasis"),
   ]);
-  return markdown({ base: markdownLanguage, codeLanguages: codeLangs });
+  return markdown({ base: markdownLanguage, codeLanguages: codeLangs, extensions: [cjkMarkdownExtension] });
 };
 
 const ext: Record<string, LangDef> = {

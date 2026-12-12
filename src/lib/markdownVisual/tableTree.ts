@@ -1,27 +1,6 @@
 import { takeBackground } from "../markdownBackground";
 import { sourceTree, range, type SourceNode } from "./document";
-import { tableCellSource, tableListStart, tableCjkStrongAt } from "../markdownTableSyntax";
-
-function cellStrongTree(node: SourceNode, source: string) {
-  node.children = node.children?.flatMap(child => {
-    if (child.type !== "text") { cellStrongTree(child, source); return [child]; }
-    const [from, to] = range(child), raw = source.slice(from, to);
-    // Escape/entity decoding changes offsets; those spellings retain their
-    // normal interpretation rather than guessing a source position.
-    if (raw !== child.value) return [child];
-    const result: SourceNode[] = []; let consumed = 0;
-    const text = (start: number, end: number) => ({ type: "text", value: raw.slice(start, end), position: { start: { offset: from + start }, end: { offset: from + end } } });
-    for (let at = 0; at < raw.length; at++) {
-      const match = tableCjkStrongAt(raw, at); if (!match) continue;
-      if (at > consumed) result.push(text(consumed, at));
-      result.push({ type: "strong", children: [text(at + 2, at + match.length - 2)], position: { start: { offset: from + at }, end: { offset: from + at + match.length } } });
-      consumed = at + match.length; at = consumed - 1;
-    }
-    if (!consumed) return [child];
-    if (consumed < raw.length) result.push(text(consumed, raw.length));
-    return result;
-  });
-}
+import { tableCellSource, tableListStart } from "../markdownTableSyntax";
 
 /** Existing DEditor extension: list items inside pipe-table cells use <br>. */
 export function tableListTree(tree: SourceNode, source: string) {
@@ -56,12 +35,10 @@ export function tableListTree(tree: SourceNode, source: string) {
   const text = normalized.text, offsets = normalized.offsets.map(offset => offset + from);
   if (!text.split("\n").some(line => tableListStart.test(line))) {
     if (breaks.length) tree.children = children.map(child => breaks.includes(child) ? { type: "break", position: child.position } : child);
-    cellStrongTree(tree, source);
     return;
   }
   const blocks = sourceTree(text).children ?? [];
   if (!blocks.some(node => node.type === "list") || !blocks.every(node => node.type === "list" || node.type === "paragraph")) return;
-  blocks.forEach(block => cellStrongTree(block, text));
   // A soft line in a list paragraph includes indentation in its source span.
   // Give the rendered break and each line their own exact original ranges.
   const splitLines = (node: SourceNode) => {

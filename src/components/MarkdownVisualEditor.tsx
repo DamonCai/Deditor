@@ -78,7 +78,7 @@ import { useEditorPaneId, paneViewKey, useEditorStore, useTabContent, useTabFile
 import { useT, tStatic } from "../lib/i18n";
 import { MarkdownDocument, reuseStartupSourceTrees, seedStartupSourceTree } from "../lib/markdownVisual/document";
 import { prepareSourceSyntax } from "../lib/markdownVisual/sourceParser";
-import { currencyMath, frontmatter, rawRemark, rawSchema } from "../lib/markdownVisual/raw";
+import { cjkEmphasis, currencyMath, frontmatter, rawRemark, rawSchema } from "../lib/markdownVisual/raw";
 import { rawView } from "../lib/markdownVisual/rawView";
 import { visualCommands } from "../lib/markdownVisual/commands";
 import { markdownSession, markdownViewState, type MarkdownSession } from "../lib/markdownSession";
@@ -209,7 +209,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         inlineUploadPlaceholderText: t("md.imageUrlLabel"), blockUploadPlaceholderText: t("md.imageUrlLabel"), blockCaptionPlaceholderText: t("md.imageTitleLabel") })
       .addFeature(latex);
     crepe.editor.use(currencyMath);
-    crepe.editor.use(faithfulTableSelection).use(cleanPastedHtml).use(markdownContextMenu(tabId, () => !cancelled && activeRef.current)).use(clipboardImages.plugin).use(shorthandRemark).use(highlightRemark).use(shorthandMarks.flat()).use(emojiSchema).use(shorthandInputRules).config(configureShorthand).use(editableBlockquote).use(footnoteReference).use(footnoteDefinition).use(footnoteUpdates).use(footnoteOrder).use(inlineSourceSchema).use(absoluteHeadingInputRule).use(activeBlockHint).use(sharedHeadingIds).use(faithfulParagraph).use(shadedHeading).use(faithfulLink).use(faithfulInlineHtml).use(faithfulImage).use(faithfulInlineImage).use(extendedTableCells.flat()).config(configureTableEditing).use(inlineSchemas.flat()).config(configureInlineSerialization).use(frontmatter).use(rawRemark(mdx)).use(rawSchema);
+    crepe.editor.use(faithfulTableSelection).use(cleanPastedHtml).use(markdownContextMenu(tabId, () => !cancelled && activeRef.current)).use(clipboardImages.plugin).use(shorthandRemark).use(highlightRemark).use(cjkEmphasis).use(shorthandMarks.flat()).use(emojiSchema).use(shorthandInputRules).config(configureShorthand).use(editableBlockquote).use(footnoteReference).use(footnoteDefinition).use(footnoteUpdates).use(footnoteOrder).use(inlineSourceSchema).use(absoluteHeadingInputRule).use(activeBlockHint).use(sharedHeadingIds).use(faithfulParagraph).use(shadedHeading).use(faithfulLink).use(faithfulInlineHtml).use(faithfulImage).use(faithfulInlineImage).use(extendedTableCells.flat()).config(configureTableEditing).use(inlineSchemas.flat()).config(configureInlineSerialization).use(frontmatter).use(rawRemark(mdx)).use(rawSchema);
     crepe.editor.config(ctx => ctx.update(editorViewOptionsCtx, prev => ({ ...prev, attributes: ({ selection }) => ({
       // A document-wide :has() under ::selection makes WebKit rescan the
       // retained editors while it resolves native caret styles on tab changes.

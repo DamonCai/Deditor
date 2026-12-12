@@ -2,6 +2,7 @@ import { $markSchema } from "@milkdown/kit/utils";
 import { remarkStringifyOptionsCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { decodeHTMLStrict } from "entities";
+import { codePointAtPos, codePointBefore, encodeAttentionSide } from "../markdownEmphasis";
 import type { SourceNode } from "./document";
 import { parseSourceSyntax } from "./sourceSyntax";
 const tags: Record<string, string> = { deditor_underline: "u", deditor_sup: "sup", deditor_sub: "sub" };
@@ -228,6 +229,57 @@ const bareLinkHandler = Object.assign(
     },
   },
 );
+type AttentionNode = { type: "strong" | "emphasis"; marker?: string; children?: SourceNode[] };
+type AttentionInfo = { before?: string; after?: string; lineShift?: number; now?: { line: number; column: number } };
+type AttentionState = StringifyState & {
+  options: { strong?: string; emphasis?: string };
+  enter: (constructName: string) => () => void;
+  createTracker: (info: AttentionInfo) => { move: (value: string) => string; current: () => AttentionInfo };
+  attentionEncodeSurroundingInfo?: { before: boolean; after: boolean };
+};
+function encodeCharRef(cp: number): string {
+  return `&#x${cp.toString(16).toUpperCase()};`;
+}
+function createAttentionHandler(kind: "strong" | "emphasis") {
+  const handler = Object.assign(
+    (node: AttentionNode, _parent: unknown, state: AttentionState, info: AttentionInfo) => {
+      const marker = node.marker || state.options[kind] || "*";
+      const delimiter = kind === "strong" ? marker + marker : marker;
+      const exit = state.enter(kind);
+      const tracker = state.createTracker(info);
+      const before = tracker.move(delimiter);
+      let between = tracker.move(
+        state.containerPhrasing(node, { ...tracker.current(), before, after: marker }),
+      );
+      let open = { inside: false, outside: false };
+      let close = { inside: false, outside: false };
+      if (between.length > 0) {
+        const beforeOuter = codePointBefore(info.before ?? "", (info.before ?? "").length);
+        const betweenHead = codePointAtPos(between, 0);
+        open = encodeAttentionSide(beforeOuter, betweenHead, marker);
+        if (open.inside && betweenHead !== null) {
+          between = encodeCharRef(betweenHead) + between.slice(betweenHead > 0xffff ? 2 : 1);
+        }
+        const afterOuter = codePointAtPos(info.after ?? "", 0);
+        const betweenTail = codePointBefore(between, between.length);
+        close = encodeAttentionSide(afterOuter, betweenTail, marker);
+        if (close.inside && betweenTail !== null) {
+          between = between.slice(0, -(betweenTail > 0xffff ? 2 : 1)) + encodeCharRef(betweenTail);
+        }
+      }
+      const after = tracker.move(delimiter);
+      exit();
+      state.attentionEncodeSurroundingInfo = { before: open.outside, after: close.outside };
+      return before + between + after;
+    },
+    {
+      peek: (_node: AttentionNode, _parent: unknown, state: AttentionState) => state.options[kind] || "*",
+    },
+  );
+  return handler;
+}
+const cjkStrongHandler = createAttentionHandler("strong");
+const cjkEmphasisHandler = createAttentionHandler("emphasis");
 export function configureInlineSerialization(ctx: Ctx) {
   ctx.update(remarkStringifyOptionsCtx, prev => ({ ...prev, handlers: { ...prev.handlers,
     text: (node, parent, state, info) => plainUnneededTextEscapes(
@@ -238,6 +290,10 @@ export function configureInlineSerialization(ctx: Ctx) {
     ),
     deditor_bare_link: bareLinkHandler,
     deditor_html: (node: { opening: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => node.opening + state.containerPhrasing(node, info) + `</${node.opening.match(/^<([a-z]+)/i)?.[1] ?? "span"}>`,
-    ...Object.fromEntries(kinds.map(kind => [kind, (node: { color: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => opening(kind, node.color) + state.containerPhrasing(node, info) + `</${tags[kind] ?? "span"}>`])),
+    ...Object.fromEntries([
+      ...(prev.handlers?.strong ? [] : [["strong", cjkStrongHandler]]),
+      ...(prev.handlers?.emphasis ? [] : [["emphasis", cjkEmphasisHandler]]),
+      ...kinds.map(kind => [kind, (node: { color: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => opening(kind, node.color) + state.containerPhrasing(node, info) + `</${tags[kind] ?? "span"}>`]),
+    ]),
   } }));
 }

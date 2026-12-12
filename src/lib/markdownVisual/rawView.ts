@@ -12,7 +12,8 @@ import { EditorView, keymap } from "@codemirror/view";
 import { EditorState, Prec } from "@codemirror/state";
 import { basicSetup } from "codemirror";
 import { indentWithTab } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { cjkMarkdownExtension } from "../markdownEmphasis";
 import { clearMarkdownFragmentContext, needsMarkdownFragmentContext, readMarkdownTocFragment, renderMarkdownFragment } from "../markdownFragments";
 import { MarkdownTocView } from "./tocView";
 import { hydrateLocalImages } from "../localImgHydrate";
@@ -114,7 +115,7 @@ export function rawView(filePath: string | null, tabId: string, documentContext?
       generation++; controllers.forEach(controller => controller.abort()); controllers = []; preview.hidden = true;
       button.textContent = tStatic("common.confirm");
       cm = new EditorView({ parent: editor, state: EditorState.create({ doc: node.textContent, selection: { anchor, head }, extensions: [
-        basicSetup, markdown(), EditorView.lineWrapping,
+        basicSetup, markdown({ base: markdownLanguage, extensions: [cjkMarkdownExtension] }), EditorView.lineWrapping,
         Prec.highest(keymap.of([indentWithTab, ...([-1, 1] as const).map(direction => ({ key: direction < 0 ? "ArrowUp" : "ArrowDown", run: () => {
           const selection = cm!.state.selection.main;
           if (!selection.empty || selection.head !== (direction < 0 ? 0 : cm!.state.doc.length)) return false;

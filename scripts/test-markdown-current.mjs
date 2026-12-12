@@ -55,6 +55,7 @@ export {captureViewportAnchor,restoreViewportAnchor} from './src/lib/markdownVis
 export {EditorView as CodeMirrorView} from '@codemirror/view';
 export {outlineActiveIndex,outlineActiveIndexOrdered} from './src/lib/markdownOutline';
 export {retainVisualTabs, VISUAL_OVERFLOW_BYTES, VISUAL_OVERFLOW_IDLE_MS} from './src/lib/retainedVisualTabs';
+export {detectLang} from './src/lib/lang';
 `,resolveDir:process.cwd()},outfile:output,bundle:true,format:'esm',platform:'node',packages:'external',loader:{'.css':'empty'},plugins:[{name:'isolated-io',setup(b){
  b.onResolve({filter:/.*/},a=>/\.css(?:\?raw)?$/.test(a.path)?{path:'css',namespace:'stub'}:stubs[a.path]?{path:a.path,namespace:'stub'}:a.path.endsWith('/feedback')?{path:'feedback',namespace:'stub'}:undefined);
  b.onLoad({filter:/markdownVisual\/initialSourceTree\.ts$/},a=>({contents:fs.readFileSync(a.path,'utf8').replace('remark.parse = parse;', 'globalThis.mdVerifyInitialSyntax?.({remark, original, input, tree}); remark.parse = parse;'),loader:'ts'}));
@@ -787,7 +788,7 @@ try {
    terminate(){}
   };
   const fixtures=[
-   '# 中文 &copy; &#x1f600;\r\n\r\n> [!NOTE]\r\n> **Bold** ==mark== ^up^ ~down~ :smile: $x_1$\r\n\r\n| A | B |\r\n| --- | --- |\r\n| 中文 | <font color="red">$5</font> 或 $10 |\r\n\r\n',
+   '# 中文 &copy; &#x1f600;\r\n\r\n> [!NOTE]\r\n> **可信度：高（仅限 ASN 级）。**数据 **Bold** ~~旧版。~~继续 ==mark== ==重点。==说明 ^up^ ~down~ :smile: $x_1$\r\n\r\n| A | B |\r\n| --- | --- |\r\n| **中文：**正文 | <font color="red">$5</font> 或 $10 |\r\n\r\n',
    '---\nyaml: true\n---\n\n# Frontmatter\n\n[link][id] and [^note]\n\n[id]: https://example.com\n\n[^note]: Footnote\n\n<details><summary>Details</summary>Text</details>\n\n',
    '# Code\n\n```javascript\nconst x = "<tag>";\n```\n\n$$\nx^2\n$$\n\n- [x] Task\n  - nested\n\n![Generated](./generated.png)\n\n',
   ];
@@ -923,6 +924,119 @@ try {
   try{await act(async()=>app.saveFile());}catch{}finally{failed=false;}
   assert.equal(content(),before);assert.equal(writes.length,count);
   assert.notEqual(store.getState().tabs[0].savedContent,before);
+ });
+ await test('CJK punctuation adjacent to bold, italic, strikethrough, and highlight renders across Visual, Preview, and Source Mode',async()=>{
+  const cmSupport = await app.detectLang('/generated/cjk.md').cm();
+  const lezerTypes = text => {
+    const out = [];
+    cmSupport.language.parser.parse(text).iterate({ enter: n => { if (/^(StrongEmphasis|Emphasis|Strikethrough)$/.test(n.name)) out.push(`${n.name}:${text.slice(n.from, n.to)}`); } });
+    return out;
+  };
+  const repro = '**可信度：高（仅限 ASN 级）。**数据来自 Cloudflare 全球真实 HTTP 流量统计，比经验估算更客观。';
+  await setSource(repro);
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent), ['可信度：高（仅限 ASN 级）。'], 'Visual renders repro bold');
+  assert.equal(content(), repro);
+  const reproHtml = await app.renderMarkdown(repro, { theme: 'light' });
+  assert.ok(reproHtml.includes('<strong>可信度：高（仅限 ASN 级）。</strong>数据来自'), 'Preview renders repro bold');
+  assert.deepEqual(lezerTypes(repro), ['StrongEmphasis:**可信度：高（仅限 ASN 级）。**'], 'Source Mode highlights repro bold');
+
+  // Horizontal matrix: opening/closing CJK punct, ASCII punct + CJK, multiple bolds (no inversion),
+  // italic, bold+italic, nesting, strikethrough, highlight, underscore punct, symbols, astral CJK,
+  // inline code/link/HTML/table/heading/callout/list.
+  const positiveDoc = [
+    '## **可信度：高。**标题',
+    '',
+    '**注意！**继续和**问题？**回答',
+    '',
+    '数据**（仅限 ASN 级）**后续 Cloudflare**（仅限 ASN 级）**CDN **ASN (v4)**数据 数据**“引号内容”**后续',
+    '',
+    '*可信度：高。*数据 ***可信度：高。***数据 *前置**重点。**后置*',
+    '',
+    '~~可信度：高。~~数据 数据~~（旧版）~~后续 ==可信度：高。==数据 数据==（重点）==后续',
+    '',
+    '中文，_重点。_，数据 （__可信度：高。__） **重点～**数据 **评分★**推荐 **温度37℃**正常 **𠀀。**𠀁 **重点🔥**数据 **葛\u{E0100}。**数据',
+    '',
+    '中文**`Cmd+K`**快捷键 参考**[文档](https://example.com)**说明 **<font color="red">可信度：高。</font>**数据 [**链接粗体。**继续](https://example.com)',
+    '',
+    '日本語**「引用」**テスト **신뢰도: 높음.**데이터',
+    '',
+    '| 指标 | 说明 |',
+    '| --- | --- |',
+    '| **可信度：高。**数据 | 数据~~（旧版）~~后续 ==重点。==说明 |',
+    '',
+    '- [x] **任务项。**完成',
+    '',
+    '> [!NOTE]',
+    '> **提示：重要。**内容',
+  ].join('\n');
+  await setSource(positiveDoc);
+  const strongTexts = [...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent);
+  for (const expected of [
+    '可信度：高。', '注意！', '问题？', '（仅限 ASN 级）', 'ASN (v4)', '“引号内容”',
+    '重点。', '重点～', '评分★', '温度37℃', '𠀀。', '重点🔥', '葛\u{E0100}。',
+    'Cmd+K', '文档', '链接粗体。', '「引用」', '신뢰도: 높음.', '任务项。', '提示：重要。',
+  ]) {
+    assert.ok(strongTexts.includes(expected), `Visual strong includes "${expected}"`);
+  }
+  assert.ok(!strongTexts.includes('继续和'), 'adjacent CJK bolds must not invert');
+  const emTexts = [...document.querySelectorAll('.ProseMirror em')].map(el => el.textContent);
+  assert.ok(emTexts.includes('可信度：高。') && emTexts.includes('重点。') && emTexts.includes('前置重点。后置'), 'Visual em renders CJK');
+  const delTexts = [...document.querySelectorAll('.ProseMirror del')].map(el => el.textContent);
+  assert.ok(delTexts.includes('可信度：高。') && delTexts.includes('（旧版）'), 'Visual strikethrough renders CJK');
+  const markTexts = [...document.querySelectorAll('.ProseMirror mark')].map(el => el.textContent);
+  assert.ok(markTexts.includes('可信度：高。') && markTexts.includes('（重点）') && markTexts.includes('重点。'), 'Visual highlight renders CJK');
+  assert.equal(content(), positiveDoc, 'Visual keeps exact source untouched');
+
+  const positiveHtml = await app.renderMarkdown(positiveDoc, { theme: 'light' });
+  const tpl = document.createElement('template');
+  tpl.innerHTML = positiveHtml;
+  const previewStrongs = [...tpl.content.querySelectorAll('strong')].map(el => el.textContent);
+  assert.ok(previewStrongs.includes('注意！') && previewStrongs.includes('问题？') && !previewStrongs.includes('继续和'), 'Preview renders adjacent CJK bolds without inversion');
+  assert.ok([...tpl.content.querySelectorAll('s')].some(el => el.textContent === '可信度：高。'), 'Preview renders CJK strikethrough');
+  assert.ok([...tpl.content.querySelectorAll('mark')].some(el => el.textContent === '可信度：高。'), 'Preview renders CJK highlight');
+  assert.ok(lezerTypes('**注意！**继续和**问题？**回答').length === 2, 'Source Mode highlights both adjacent CJK bolds');
+  assert.deepEqual(lezerTypes('***可信度：高。***数据'), ['Emphasis:***可信度：高。***', 'StrongEmphasis:**可信度：高。**'], 'Source Mode highlights CJK bold+italic');
+  assert.deepEqual(lezerTypes('~~可信度：高。~~数据'), ['Strikethrough:~~可信度：高。~~'], 'Source Mode highlights CJK strikethrough');
+
+  // Negative / strict CommonMark & intraword underscore preservation.
+  const negativeDoc = '中文_测试_结果 a_中文_3 foo_bar_baz a*"foo"*b **foo(bar)**baz \\*\\*字面。\\*\\*数据 contact _user@example.com now';
+  await setSource(negativeDoc);
+  assert.equal(document.querySelectorAll('.ProseMirror strong, .ProseMirror em, .ProseMirror del, .ProseMirror mark').length, 0, 'negative cases must not gain emphasis in Visual');
+  assert.equal(document.querySelector('.ProseMirror a')?.getAttribute('href'), 'mailto:_user@example.com', 'underscore email autolink preserved');
+  const negHtml = await app.renderMarkdown(negativeDoc, { theme: 'light' });
+  assert.ok(!/<(strong|em|s|del|mark)\b/.test(negHtml), 'negative cases must not gain emphasis in Preview');
+  assert.deepEqual(lezerTypes('中文_测试_结果 a_中文_3 foo_bar_baz a*"foo"*b **foo(bar)**baz'), [], 'negative cases stay plain in Source Mode');
+
+  // Interactive editing: toggle Bold on CJK text ending with period before CJK prose -> no &#x6570;,
+  // enters inline source projection cleanly, survives save, undo/redo, remount, and Cmd+Shift+V paste.
+  await setSource('可信度：高（仅限 ASN 级）。数据');
+  await act(async()=>{app.getVisualEditor().navigate(1,1,{length:16});await pause(30);});
+  await act(async()=>{app.getVisualEditor().wrap('**','**');await pause(50);});
+  assert.equal(content(), '**可信度：高（仅限 ASN 级）。**数据', 'Cmd+B on CJK punct before CJK serializes cleanly without entity');
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent), ['可信度：高（仅限 ASN 级）。']);
+  await act(async()=>{app.getVisualEditor().navigate(1,5);await pause(30);});
+  assert.equal(document.querySelector('.md-inline-source')?.textContent, '**可信度：高（仅限 ASN 级）。**', 'clicking into CJK bold opens exact inline source');
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+   await pause(30);
+  });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Escape closes inline source');
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent), ['可信度：高（仅限 ASN 级）。'], 'closing inline source restores CJK bold');
+  await act(async()=>app.saveFile());assert.equal(writes.at(-1).content, '**可信度：高（仅限 ASN 级）。**数据');
+  await act(async()=>root.render(null));await render(false);
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent), ['可信度：高（仅限 ASN 级）。'], 'bold survives reload');
+  await act(async()=>app.markdownHistory());assert.equal(content(), '可信度：高（仅限 ASN 级）。数据', 'undo bold');
+  await act(async()=>app.markdownHistory(true));assert.equal(content(), '**可信度：高（仅限 ASN 级）。**数据', 'redo bold');
+
+  await setSource('');
+  mockClipboard = repro;
+  app.getVisualEditor().focus();
+  await act(async()=>{
+   document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'v',metaKey:true,shiftKey:true,bubbles:true,cancelable:true}));
+   await pause(50);
+  });
+  assert.equal(content(), repro, 'Cmd+Shift+V preserves CJK bold source');
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent), ['可信度：高（仅限 ASN 级）。'], 'Cmd+Shift+V renders CJK bold');
  });
  await test('reading-only visits defer source views and preserve the cursor on first source edit',async()=>{
   const value=Array.from({length:180},(_,index)=>'Paragraph '+(index+1)).join('\n\n')+'\n';
