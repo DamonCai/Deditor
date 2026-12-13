@@ -59,6 +59,7 @@ export {detectLang} from './src/lib/lang';
 `,resolveDir:process.cwd()},outfile:output,bundle:true,format:'esm',platform:'node',packages:'external',loader:{'.css':'empty'},plugins:[{name:'isolated-io',setup(b){
  b.onResolve({filter:/.*/},a=>/\.css(?:\?raw)?$/.test(a.path)?{path:'css',namespace:'stub'}:stubs[a.path]?{path:a.path,namespace:'stub'}:a.path.endsWith('/feedback')?{path:'feedback',namespace:'stub'}:undefined);
  b.onLoad({filter:/markdownVisual\/initialSourceTree\.ts$/},a=>({contents:fs.readFileSync(a.path,'utf8').replace('remark.parse = parse;', 'globalThis.mdVerifyInitialSyntax?.({remark, original, input, tree}); remark.parse = parse;'),loader:'ts'}));
+ b.onLoad({filter:/MarkdownVisualEditor\.tsx$/},a=>({contents:fs.readFileSync(a.path,'utf8').replace('runtime.current = { session', 'globalThis.mdVerifyVisualView = view; runtime.current = { session'),loader:'tsx'}));
  b.onLoad({filter:/.*/,namespace:'stub'},a=>({contents:a.path==='css'?'export default "";':a.path==='feedback'?'export const showError=async()=>{};':stubs[a.path],loader:'js'}));
 }}],logLevel:'silent'});
 const app=await import(pathToFileURL(output));
@@ -1037,6 +1038,268 @@ try {
   });
   assert.equal(content(), repro, 'Cmd+Shift+V preserves CJK bold source');
   assert.deepEqual([...document.querySelectorAll('.ProseMirror strong')].map(el => el.textContent), ['可信度：高（仅限 ASN 级）。'], 'Cmd+Shift+V renders CJK bold');
+ });
+ await test('inline source closes before boundary Backspace/Delete without corrupting styles or history',async()=>{
+  const { TextSelection } = await import('@milkdown/kit/prose/state');
+  const openInlineAt = async (line, col, offsetInInline) => {
+   await act(async()=>{
+    app.getVisualEditor().focus();
+    app.getVisualEditor().navigate(line, col);
+    await pause(40);
+    if (!document.querySelector('.md-inline-source')) {
+     document.querySelector('.ProseMirror').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+     await pause(40);
+    }
+   });
+   const view = globalThis.mdVerifyVisualView;
+   let found = null;
+   view.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'deditor_inline_source') { found = { node, pos }; return false; }
+   });
+   assert.ok(found, `inline source should open at (${line}, ${col})`);
+   await act(async()=>{
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, found.pos + 1 + offsetInInline)));
+    await pause(20);
+   });
+   return found;
+  };
+  const press = async (key, options = {}) => {
+   const editor = document.querySelector('.ProseMirror');
+   const keyCodes = { Backspace: 8, Delete: 46, ']': 221, '[': 219 };
+   const keyCode = options.keyCode ?? keyCodes[key] ?? key.toUpperCase().charCodeAt(0);
+   await act(async()=>{
+    editor.dispatchEvent(new window.KeyboardEvent('keydown', { key, keyCode, bubbles: true, cancelable: true, ...options }));
+    await pause(40);
+   });
+  };
+
+  // 1. Main path: list item starting with inline code, Backspace at offset 0 before opening backtick (1st & 2nd press + undo/redo)
+  const listFixture = [
+   '* **Cloudflare（第一道门：GeoIP 地区限制 + 边缘 WAF/Bot 防护）**',
+   '* `claude.ai`、`api.anthropic.com` 全线套在 Cloudflare 后面。',
+   '',
+   '* **关键细节**：直接决定 `CF-IPCountry` 和拦截结果。',
+   '',
+  ].join('\n');
+  await setSource(listFixture);
+  const opened = await openInlineAt(2, 6, 0);
+  assert.equal(opened.node.textContent, '`claude.ai`');
+  await press('Backspace');
+  const expectedAfterFirst = [
+   '* **Cloudflare（第一道门：GeoIP 地区限制 + 边缘 WAF/Bot 防护）**',
+   '',
+   '  `claude.ai`、`api.anthropic.com` 全线套在 Cloudflare 后面。',
+   '',
+   '* **关键细节**：直接决定 `CF-IPCountry` 和拦截结果。',
+   '',
+  ].join('\n');
+  assert.equal(content(), expectedAfterFirst, '1st Backspace at offset 0 merges list item cleanly');
+  assert.equal(document.querySelector('.md-inline-source'), null, 'inline source stays closed after 1st Backspace');
+  assert.equal(document.querySelector('.ProseMirror span[style*="color"]'), null, 'must not inject color spans');
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror code')].map(n => n.textContent), ['claude.ai', 'api.anthropic.com', 'CF-IPCountry']);
+  await act(async()=>app.markdownHistory());
+  assert.equal(content(), listFixture, 'undo after 1st Backspace restores original list items');
+  await act(async()=>app.markdownHistory(true));
+  assert.equal(content(), expectedAfterFirst, 'redo restores continuation paragraph');
+  await press('Backspace');
+  const expectedAfterSecond = [
+   '* **Cloudflare（第一道门：GeoIP 地区限制 + 边缘 WAF/Bot 防护）**`claude.ai`、`api.anthropic.com` 全线套在 Cloudflare 后面。',
+   '',
+   '* **关键细节**：直接决定 `CF-IPCountry` 和拦截结果。',
+   '',
+  ].join('\n');
+  assert.equal(content(), expectedAfterSecond, '2nd Backspace joins onto previous line preserving inline code');
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror code')].map(n => n.textContent), ['claude.ai', 'api.anthropic.com', 'CF-IPCountry']);
+  await act(async()=>app.markdownHistory());
+  assert.equal(content(), expectedAfterFirst, 'undo after 2nd Backspace restores continuation paragraph');
+  await act(async()=>app.markdownHistory());
+  assert.equal(content(), listFixture, 'second undo restores original list items');
+  await act(async()=>app.markdownHistory(true));
+  assert.equal(content(), expectedAfterFirst, '1st redo reapplies list merge');
+  await act(async()=>app.markdownHistory(true));
+  assert.equal(content(), expectedAfterSecond, '2nd redo reapplies paragraph join');
+
+  // 2. Block boundaries: first list item bold, task item, heading, paragraph join, and table cell
+  await setSource('* **First**\n* next');
+  await openInlineAt(1, 5, 0);
+  await press('Backspace');
+  assert.equal(content(), '**First**\n\n* next', 'first list item bold lifts cleanly');
+  assert.equal(document.querySelector('.ProseMirror strong')?.textContent, 'First');
+
+  await setSource('- [ ] Task 1\n- [ ] `code`');
+  await openInlineAt(2, 9, 0);
+  await press('Backspace');
+  assert.equal(content(), '* [ ] Task 1\n\n`code`', 'task item starting with inline code lifts cleanly');
+  assert.equal(document.querySelector('.ProseMirror code')?.textContent, 'code');
+
+  await setSource('## `code` title');
+  await openInlineAt(1, 6, 0);
+  await press('Backspace');
+  assert.equal(content(), '# `code` title', 'heading starting with inline code downgrades cleanly');
+  assert.equal(document.querySelector('.ProseMirror h1 code')?.textContent, 'code');
+
+  await setSource('Para 1\n\n`claude.ai` world');
+  await openInlineAt(3, 5, 0);
+  await press('Backspace');
+  assert.equal(content(), 'Para 1`claude.ai` world', 'paragraph starting with inline code joins previous paragraph cleanly');
+  assert.equal(document.querySelector('.ProseMirror code')?.textContent, 'claude.ai');
+
+  await setSource('| A | B |\n| --- | --- |\n| x | `code` |\n');
+  await openInlineAt(3, 9, 0);
+  const cellBack = new window.KeyboardEvent('keydown', { key: 'Backspace', keyCode: 8, bubbles: true, cancelable: true });
+  await act(async()=>{ document.querySelector('.ProseMirror').dispatchEvent(cellBack); await pause(40); });
+  assert.equal(cellBack.defaultPrevented, true, 'table cell Backspace at cell start prevents native contenteditable fallthrough');
+  assert.equal(document.querySelector('.md-inline-source'), null, 'table cell Backspace at offset 0 closes inline source');
+  assert.equal(document.querySelector('.ProseMirror td code')?.textContent, 'code');
+  assert.equal(document.querySelector('.ProseMirror span[style*="color"]'), null);
+  await openInlineAt(3, 9, '`code`'.length);
+  const cellDel = new window.KeyboardEvent('keydown', { key: 'Delete', keyCode: 46, bubbles: true, cancelable: true });
+  await act(async()=>{ document.querySelector('.ProseMirror').dispatchEvent(cellDel); await pause(40); });
+  assert.equal(cellDel.defaultPrevented, true, 'table cell Delete at cell end prevents native contenteditable fallthrough');
+  assert.equal(document.querySelector('.md-inline-source'), null, 'table cell Delete at end closes inline source');
+
+  // 3. Forward Delete at end boundary (at === size) in list & task list
+  await setSource('* `claude.ai`\n* `next`');
+  await openInlineAt(1, 5, '`claude.ai`'.length);
+  await press('Delete');
+  assert.equal(content(), '* `claude.ai`\n\n  `next`', 'forward Delete at end of inline code merges list items cleanly');
+  assert.deepEqual([...document.querySelectorAll('.ProseMirror code')].map(n => n.textContent), ['claude.ai', 'next']);
+  assert.equal(document.querySelector('.ProseMirror span[style*="color"]'), null);
+
+  await setSource('- [ ] `one`\n- [ ] `two`');
+  await openInlineAt(1, 9, '`one`'.length);
+  await press('Delete');
+  assert.equal(content(), '* [ ] `onetwo`', 'forward Delete at end of task inline code runs joinTaskForward cleanly');
+  assert.equal(document.querySelector('.ProseMirror code')?.textContent, 'onetwo');
+
+  // 4. Modified inline source followed by Backspace at offset 0 preserves edited content and splits undo cleanly
+  await setSource('* **One**\n* `claude.ai`');
+  const mod = await openInlineAt(2, 5, 1);
+  await act(async()=>{
+   const view = globalThis.mdVerifyVisualView;
+   view.dispatch(view.state.tr.insertText('x', mod.pos + 2));
+   await pause(30);
+  });
+  assert.equal(content(), '* **One**\n* `xclaude.ai`');
+  await act(async()=>{
+   const view = globalThis.mdVerifyVisualView;
+   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, mod.pos + 1)));
+   await pause(20);
+  });
+  await press('Backspace');
+  assert.equal(content(), '* **One**\n\n  `xclaude.ai`', 'modified inline source is committed before boundary Backspace');
+  assert.equal(document.querySelector('.ProseMirror code')?.textContent, 'xclaude.ai');
+  await act(async()=>app.markdownHistory());
+  assert.equal(content(), '* **One**\n* `xclaude.ai`', 'undo separates boundary Backspace from inline edit');
+  await act(async()=>app.markdownHistory());
+  assert.equal(content(), '* **One**\n* `claude.ai`', 'second undo restores original inline code');
+
+  // 5. Non-boundary regressions: interior Backspace/Delete stays open; Meta+Backspace with preceding text closes; format pairs keep Backspace cleanup
+  await setSource('* **One**\n* `claude.ai`');
+  await openInlineAt(2, 5, 1);
+  await press('Backspace');
+  assert.equal(document.querySelector('.md-inline-source')?.textContent, '`claude.ai`', 'Backspace at offset 1 does not prematurely close inline source');
+  await openInlineAt(2, 5, '`claude.ai`'.length - 1);
+  await press('Delete');
+  assert.equal(document.querySelector('.md-inline-source')?.textContent, '`claude.ai`', 'Delete at size-1 does not prematurely close inline source');
+
+  await setSource('hello `claude.ai` world');
+  await openInlineAt(1, 10, 5);
+  await press('Backspace', { metaKey: true });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Meta+Backspace with preceding text closes inline source before line deletion');
+
+  await setSource('`claude.ai` world');
+  await openInlineAt(1, 4, 5);
+  await press('Backspace', { metaKey: true });
+  assert.equal(document.querySelector('.md-inline-source')?.textContent, '`claude.ai`', 'Meta+Backspace at block start stays inside inline source');
+
+  await setSource('hello ');
+  await act(async()=>{
+   const view = globalThis.mdVerifyVisualView;
+   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, view.state.doc.content.size - 1)));
+   view.someProp('handleTextInput', h => h(view, view.state.selection.from, view.state.selection.to, '`', () => view.state.tr.insertText('`')));
+   await pause(30);
+  });
+  assert.equal(document.querySelector('.md-inline-source')?.textContent, '``', 'typing backtick opens empty format pair');
+  await press('Backspace');
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Backspace inside empty format pair still deletes the pair');
+  assert.equal(content(), 'hello ');
+
+  // 6. Horizontal audit: toolbar outdent, Mod-e / macOS Option-glyph shortcuts, Mod-[ / Mod-], stale projection recovery, and WebKit synthetic color-span defense
+  await setSource('* Parent\n  * `child`');
+  await openInlineAt(2, 7, 2);
+  await act(async()=>{ app.getVisualEditor().outdent(); await pause(40); });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'toolbar outdent closes inline source first');
+  assert.equal(content(), '* Parent\n* `child`', 'toolbar outdent unindents nested item while inline source was open');
+
+  await setSource('* Parent\n* `child`');
+  await openInlineAt(2, 5, 2);
+  await press(']', { ctrlKey: true, code: 'BracketRight' });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Mod-] closes inline source before sinking list item');
+  assert.equal(content(), '* Parent\n  * `child`', 'Mod-] sinks list item cleanly');
+  await openInlineAt(2, 7, 2);
+  await press('[', { ctrlKey: true, code: 'BracketLeft' });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Mod-[ closes inline source before lifting list item');
+  assert.equal(content(), '* Parent\n* `child`', 'Mod-[ lifts list item cleanly');
+
+  await setSource('Use `code` here');
+  await openInlineAt(1, 7, 2);
+  await press('≈', { metaKey: true, altKey: true, code: 'KeyX', keyCode: 88 });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'macOS Cmd+Option+X glyph closes inline source before toggling strikethrough');
+
+  await setSource('Use `code` here');
+  await openInlineAt(1, 7, 2);
+  await press('™', { ctrlKey: true, altKey: true, code: 'Digit2', keyCode: 50 });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'macOS Option+2 glyph closes inline source before heading shortcut');
+  assert.equal(content(), '## Use `code` here', 'Mod-Alt-2 turns paragraph with inline code into heading');
+
+  await setSource('* **Cloudflare**\n* `claude.ai`');
+  await openInlineAt(2, 5, 0);
+  await press('\x08', { ctrlKey: true, code: 'KeyH', keyCode: 72 });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Ctrl+H control char closes inline source at offset 0');
+
+  await setSource('* `claude.ai`\n* `next`');
+  await openInlineAt(1, 5, '`claude.ai`'.length);
+  await press('\x04', { ctrlKey: true, code: 'KeyD', keyCode: 68 });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'Ctrl+D control char closes inline source at end');
+
+  // External edit while projection is open reconciles cleanly on the microtask without stale sourceFrom corruption
+  await setSource('prefix `claude.ai` suffix');
+  const openForStale = await openInlineAt(1, 10, 2);
+  await act(async()=>{
+   const view = globalThis.mdVerifyVisualView;
+   view.dispatch(view.state.tr.insertText('XX', 1));
+   await pause(50);
+  });
+  assert.equal(document.querySelector('.md-inline-source'), null, 'external edit outside projection reconciles and closes stale inline source');
+  assert.equal(content(), 'XXprefix `claude.ai` suffix', 'source stays consistent after external edit');
+  assert.equal(document.querySelector('.ProseMirror code')?.textContent, 'claude.ai');
+  assert.ok(openForStale.pos > 0);
+
+  // Live DOM synthetic browser style spans (without data-deditor-color/background) must not turn into color marks, while authored marks survive
+  await setSource('<span style="color:#e03131">Authored</span> and plain');
+  const authoredSpan = document.querySelector('.ProseMirror span[data-deditor-color]');
+  assert.ok(authoredSpan, 'authored color mark carries data-deditor-color in live DOM');
+  const { DOMParser: ProseDOMParser } = await import('@milkdown/kit/prose/model');
+  const parser = ProseDOMParser.fromSchema(globalThis.mdVerifyVisualView.state.schema);
+  const hostP = document.querySelector('.ProseMirror p');
+  const synthetic = document.createElement('span');
+  synthetic.setAttribute('style', 'color: rgb(52, 59, 70); background-color: rgb(244, 245, 247);');
+  synthetic.textContent = 'synthetic';
+  hostP.append(synthetic);
+  try {
+   const parsedLive = parser.parseSlice(hostP);
+   let syntheticMarks = [];
+   let authoredMarks = [];
+   parsedLive.content.descendants(node => {
+    if (node.isText && node.text === 'synthetic') syntheticMarks = node.marks.map(m => m.type.name);
+    if (node.isText && node.text === 'Authored') authoredMarks = node.marks.map(m => m.type.name);
+   });
+   assert.deepEqual(syntheticMarks, [], 'synthetic connected span inside .ProseMirror must not become deditor_color/background');
+   assert.deepEqual(authoredMarks, ['deditor_color'], 'authored connected span keeps deditor_color');
+  } finally {
+   synthetic.remove();
+  }
  });
  await test('reading-only visits defer source views and preserve the cursor on first source edit',async()=>{
   const value=Array.from({length:180},(_,index)=>'Paragraph '+(index+1)).join('\n\n')+'\n';

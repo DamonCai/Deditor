@@ -40,6 +40,7 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
   let queued = false, destroyed = false, suppressAt = -1;
   let enteringAfterInput = false;
   let pairCommit = false;
+  let stale = false;
   const find = () => {
     // Most calls come from typing or caret navigation inside this projection.
     // Resolve its ancestor directly instead of walking every paragraph.
@@ -61,14 +62,18 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
   const close = (sourceOffset?: number, sourceAnchor?: number) => {
     if (!active) return;
     const current = find();
-    const offset = sourceOffset ?? (current ? active.sourceFrom + Math.max(0, Math.min(current.node.content.size, view.state.selection.head - current.pos - 1)) : active.sourceFrom);
+    const invalidated = stale;
+    stale = false;
+    const offset = sourceOffset ?? (invalidated
+      ? document.sourceOffset(view.state.selection.head)
+      : current ? active.sourceFrom + Math.max(0, Math.min(current.node.content.size, view.state.selection.head - current.pos - 1)) : active.sourceFrom);
     const previous = active; active = null; boundary();
     const selection = view.state.selection;
     const tr = view.state.tr;
     // Removing an empty generated pair must preserve surrounding live whitespace.
     // Reparsing the paragraph here trims its trailing space and moves the caret
     // before that still-authored byte, corrupting the position of the next edit.
-    const restoreFragment = current && (current.node.textContent === previous.initialRaw || previous.initialRaw === null && !current.node.content.size);
+    const restoreFragment = !invalidated && current && (current.node.textContent === previous.initialRaw || previous.initialRaw === null && !current.node.content.size);
     if (restoreFragment) {
       // Caret-only navigation restores this fragment without reparsing the document.
       tr.replaceWith(current.pos, current.pos + current.node.nodeSize, previous.original);
@@ -88,6 +93,12 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
     const mapEndpoint = (pos: number, source: number) => {
       // Navigation already supplied an exact document position. Preserve it
       // through the local replacement instead of round-tripping via Markdown.
+      if (restoreFragment && current) {
+        if (pos === current.pos + 1 && source === previous.sourceFrom) return current.pos;
+        if (pos === current.pos + 1 + current.node.content.size && source === previous.sourceFrom + current.node.content.size) {
+          return current.pos + previous.original.size;
+        }
+      }
       if (changedFrom === null || pos <= changedFrom) return pos;
       if (changedEnd && pos >= changedEnd.a) return pos + changedEnd.b - changedEnd.a;
       return document.positionAtSource(source);
@@ -156,20 +167,54 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
   };
   const key = (event: KeyboardEvent) => {
     if (!active || event.isComposing || view.composing) return;
-    const shortcut = event.key.toLowerCase();
-    if (view.editable && event.keyCode !== 229 && (event.metaKey || event.ctrlKey) && !event.shiftKey
-      && (event.altKey ? shortcut === "x" : ["b", "i"].includes(shortcut))) {
-      // A source projection has no marks. Restore the rendered selection before
-      // the regular mark shortcut runs, just as toolbar formatting already does.
-      // Keep the event available to the existing keymap (and its platform rules).
+    // On macOS, Option- and Control-modified keys can report composed or
+    // control characters in event.key (e.g. Option+X -> "≈", Ctrl+D -> "\x04").
+    // Fall back to physical key codes so shortcuts still close the projection.
+    const physicalKey = /^Key([A-Z])$/.test(event.code) ? event.code.slice(3).toLowerCase()
+      : /^Digit([0-8])$/.test(event.code) ? event.code.slice(5) : "";
+    const shortcut = (event.altKey || event.ctrlKey) && physicalKey ? physicalKey : event.key.toLowerCase();
+    const mod = event.metaKey || event.ctrlKey;
+    const isFormattingOrBlockShortcut = mod && (
+      !event.shiftKey && !event.altKey && ["b", "i", "e", "[", "]"].includes(shortcut)
+      || event.shiftKey && !event.altKey && shortcut === "b"
+      || event.altKey && !event.shiftKey && ["x", "c", "0", "1", "2", "3", "4", "5", "6", "7", "8"].includes(shortcut)
+    );
+    if (view.editable && event.keyCode !== 229 && isFormattingOrBlockShortcut) {
+      // A source projection has no marks and isolates block commands. Restore
+      // the rendered selection before formatting or structural shortcuts run,
+      // keeping the event available to the existing keymap and platform rules.
       close(document.sourceOffset(view.state.selection.head), document.sourceOffset(view.state.selection.anchor));
       return;
     }
     const current = find(); if (!current) return;
-    const at = view.state.selection.head - current.pos - 1;
+    const selection = view.state.selection;
+    const at = selection.head - current.pos - 1;
+    const size = current.node.content.size;
+    if (view.editable && event.keyCode !== 229) {
+      const backwardDelete = event.key === "Backspace" || event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && shortcut === "h";
+      const forwardDelete = event.key === "Delete"
+        || (event.ctrlKey || event.altKey) && !event.metaKey && !event.shiftKey && !(event.ctrlKey && event.altKey) && shortcut === "d"
+        || event.ctrlKey && event.altKey && !event.metaKey && event.key === "Backspace";
+      const outside = selection.from < current.pos + 1 || selection.to > current.pos + current.node.nodeSize - 1;
+      const $start = view.state.doc.resolve(current.pos);
+      const lineBackward = event.metaKey && !event.ctrlKey && !event.altKey && event.key === "Backspace" && $start.parentOffset > 0;
+      const lineForward = (event.metaKey && !event.ctrlKey && !event.altKey && event.key === "Delete"
+        || event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && shortcut === "k")
+        && current.pos + current.node.nodeSize < $start.end();
+      if ((backwardDelete || forwardDelete) && outside
+        || selection.empty && !outside && (backwardDelete && at === 0 || forwardDelete && at === size || lineBackward || lineForward)) {
+        // An isolating inline-source node prevents ProseMirror's boundary
+        // deletions from running, so contenteditable merges blocks and copies
+        // projection CSS into literal escaped text. Restore the rendered node
+        // first and let the key event continue to normal deletion commands.
+        if (outside) close(document.sourceOffset(selection.head), selection.empty ? undefined : document.sourceOffset(selection.anchor));
+        else close(active.sourceFrom + at);
+        return;
+      }
+    }
     if (event.key === "Escape" || event.key === "Enter" || event.key === "Tab" ||
-      event.key === "ArrowLeft" && at === 0 || event.key === "ArrowRight" && at === current.node.content.size) {
-      const offset = active.sourceFrom + (event.key === "ArrowRight" ? current.node.content.size : at);
+      event.key === "ArrowLeft" && at === 0 || event.key === "ArrowRight" && at === size) {
+      const offset = active.sourceFrom + (event.key === "ArrowRight" ? size : at);
       close(offset);
       if (event.key !== "Enter" && event.key !== "Tab") { event.preventDefault(); event.stopPropagation(); }
     }
@@ -192,7 +237,7 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
   view.dom.addEventListener("compositionend", update);
   return {
     get active() { return !!active; },
-    update, close, reset() { active = null; suppressAt = -1; enteringAfterInput = false; pairCommit = false; },
+    update, close, reset() { active = null; suppressAt = -1; enteringAfterInput = false; pairCommit = false; stale = false; },
     apply(tr: Transaction) {
       const pair = tr.getMeta(formatPairMeta) as FormatPairAction | undefined;
       if (pair?.type === "open") {
@@ -220,7 +265,7 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
       let current = find();
       if (!current) { active = null; return false; }
       const old = document.doc.nodeAt(active.from);
-      if (!old || old.type.name !== "deditor_inline_source") return false;
+      if (!old || old.type.name !== "deditor_inline_source") { stale = true; pairCommit = true; return false; }
       if (tr.docChanged && active.emptyRaw !== null && current.node.textContent === active.emptyRaw && current.node.textContent !== active.raw) {
         // Deleting the last formatted text should delete its empty shell in
         // the same user transaction, rather than leave visible **** or ``.
@@ -230,7 +275,7 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
       }
       // Direct source edits preserve surrounding punctuation and token spelling.
       const restored = view.state.tr.replaceWith(current.pos, current.pos + current.node.nodeSize, old).doc;
-      if (!restored.eq(document.doc)) return false;
+      if (!restored.eq(document.doc)) { stale = true; pairCommit = true; return false; }
       document.editInline(active.sourceFrom, active.raw.length, current.node.textContent, view.state.doc);
       active.from = current.pos; active.raw = current.node.textContent;
       return true;

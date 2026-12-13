@@ -296,6 +296,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
           const fresh = () => { inlineEditing?.close(); return visualCommands(view, tabId, parseSource, () => session.breakGroup()); };
           bridge.wrap = (...args) => fresh().wrap(...args);
           bridge.prefix = (...args) => fresh().prefix(...args);
+          bridge.outdent = () => fresh().outdent?.();
           bridge.insert = (...args) => fresh().insert(...args);
           bridge.background = color => fresh().background?.(color);
           bridge.color = (...args) => fresh().color(...args);

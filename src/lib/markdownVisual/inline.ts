@@ -77,16 +77,25 @@ export function inlineHtmlMarks(tree: SourceNode) {
   }
   tree.children = result;
 }
-export const inlineSchemas = kinds.map(kind => $markSchema(kind, () => ({
-  attrs: { color: { default: "#000000" } },
-  parseDOM: tags[kind] ? [{ tag: tags[kind] }] : [{ tag: 'span[style]', getAttrs: (dom: HTMLElement) => {
-    const color = normalizeInlineColor(kind === "deditor_color" ? dom.style.color : dom.style.backgroundColor);
-    return color ? { color } : false;
-  } }],
-  toDOM: mark => tags[kind] ? [tags[kind], 0] : ["span", { style: `${kind === "deditor_color" ? "color" : "background"}:${mark.attrs.color}` }, 0],
-  parseMarkdown: { match: n => n.type === kind, runner: (state, node, type) => { state.openMark(type, { color: node.value ?? "#000000" }); state.next(node.children); state.closeMark(type); } },
-  toMarkdown: { match: mark => mark.type.name === kind, runner: (state, mark) => { state.withMark(mark, kind, undefined, { color: mark.attrs.color }); } },
-})));
+export const inlineSchemas = kinds.map(kind => $markSchema(kind, () => {
+  const markerAttr = kind === "deditor_color" ? "data-deditor-color" : "data-deditor-background";
+  return {
+    attrs: { color: { default: "#000000" } },
+    parseDOM: tags[kind] ? [{ tag: tags[kind] }] : [{ tag: "span[style]", getAttrs: (dom: HTMLElement) => {
+      if (dom.hasAttribute("data-md-inline-source")) return false;
+      // During live DOM mutations inside the editor, WebKit/Chromium can
+      // synthesize <span style="color:...; background-color:..."> from
+      // computed styles when merging/deleting elements. Only authored marks
+      // rendered by toDOM carry the marker attribute; pasted HTML is detached.
+      if (dom.isConnected && dom.closest(".ProseMirror") && !dom.hasAttribute(markerAttr)) return false;
+      const color = normalizeInlineColor(kind === "deditor_color" ? dom.style.color : dom.style.backgroundColor);
+      return color ? { color } : false;
+    } }],
+    toDOM: mark => tags[kind] ? [tags[kind], 0] : ["span", { [markerAttr]: "true", style: `${kind === "deditor_color" ? "color" : "background"}:${mark.attrs.color}` }, 0],
+    parseMarkdown: { match: n => n.type === kind, runner: (state, node, type) => { state.openMark(type, { color: node.value ?? "#000000" }); state.next(node.children); state.closeMark(type); } },
+    toMarkdown: { match: mark => mark.type.name === kind, runner: (state, mark) => { state.withMark(mark, kind, undefined, { color: mark.attrs.color }); } },
+  };
+}));
 export const faithfulInlineHtml = $markSchema("deditor_html", () => ({
   attrs: { opening: { default: "<span>" } },
   // Only inline presentation reaches the live DOM. Source attributes, including

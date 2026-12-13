@@ -100,6 +100,24 @@ export function handleTableKeys(view: EditorView, event: KeyboardEvent) {
     view.dispatch(tr.setSelection(TextSelection.create(tr.doc, selection.from + 1)));
     return true;
   }
+  if ((event.key === "Backspace" || event.key === "Delete") && !event.isComposing && !view.composing && event.keyCode !== 229
+    && selection instanceof TextSelection && selection.empty) {
+    const { $from } = selection;
+    let cellDepth = $from.depth;
+    while (cellDepth > 0 && !["table_cell", "table_header"].includes($from.node(cellDepth).type.name)) cellDepth--;
+    if (cellDepth > 0 && $from.depth === cellDepth + 1) {
+      const cell = $from.node(cellDepth);
+      const atStart = event.key === "Backspace" && $from.index(cellDepth) === 0 && $from.parentOffset === 0;
+      const atEnd = event.key === "Delete" && $from.index(cellDepth) === cell.childCount - 1 && $from.parentOffset === $from.parent.content.size;
+      if (atStart || atEnd) {
+        // Table cells are isolating in ProseMirror, so unhandled Backspace or
+        // Delete at a cell edge falls through to native contenteditable, which
+        // can mutate across cell boundaries or inject computed inline styles.
+        event.preventDefault();
+        return true;
+      }
+    }
+  }
   if (event.key !== "Tab") return false;
   if (view.composing || event.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return false;
   if (!(selection instanceof CellSelection)) {
