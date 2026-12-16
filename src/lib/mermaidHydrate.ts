@@ -88,11 +88,11 @@ export function hydrateMermaid(
         el.innerHTML = svg;
         if (bindFunctions) bindFunctions(el);
       } catch (err) {
+        // mermaid leaves a stray <svg id="..."> behind in document.body when
+        // render fails; always clean it up even when this hydration was aborted.
+        document.getElementById(id)?.remove();
         if (ctrl.signal.aborted) return;
         logWarn("mermaid render failed", err);
-        // mermaid leaves a stray <svg id="..."> behind in document.body when
-        // render fails; clean it up so the DOM doesn't accumulate junk.
-        document.getElementById(id)?.remove();
         el.classList.add("error");
         el.innerHTML = failureMarkup(err, source);
       }

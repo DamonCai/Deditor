@@ -70,16 +70,30 @@ export function tableViewport(enabled: boolean) {
         if (!enabled) return previous;
         const tables = tr.docChanged ? collect(tr.doc) : previous.tables;
         const positions = new Set(tr.getMeta(key) as number[] | undefined);
-        const selected = tr.selection.$head;
+        const selFrom = tr.selection.from, selTo = tr.selection.to;
         const eager = tr.docChanged ? initialShown(tables) : previous.eager;
         const styled = !!useEditorStore.getState().markdownSettings.customCss.trim();
+        // When a visible block changes markup (e.g. background/heading across a
+        // multi-block selection or undo), keep its mapped replacement materialized
+        // instead of demoting visible blocks back into uneditable placeholders.
+        const mappedShownPositions = new Set<number>();
+        if (tr.docChanged && !styled) {
+          for (const item of previous.tables) {
+            if (previous.shown.has(item.node)) {
+              const mapped = tr.mapping.mapResult(item.pos, 1);
+              if (!mapped.deleted) mappedShownPositions.add(mapped.pos);
+            }
+          }
+        }
         const shown = new Set<ProseNode>();
         let changed = tr.docChanged;
         for (let i = 0; i < tables.length; i++) {
           const { node, pos } = tables[i];
+          const end = pos + node.nodeSize;
           if (styled || eager.has(node) || previous.shown.has(node) || positions.has(pos)
-            || selected.pos > pos && selected.pos < pos + node.nodeSize
-            || tr.selection instanceof NodeSelection && tr.selection.node === node) shown.add(node);
+            || mappedShownPositions.has(pos)
+            || (end > selFrom && pos <= selTo)
+            || (tr.selection instanceof NodeSelection && tr.selection.node === node)) shown.add(node);
           if (shown.has(node) !== previous.shown.has(node)) changed = true;
         }
         return changed ? stateFor(tr.doc, tables, shown, previous) : previous;

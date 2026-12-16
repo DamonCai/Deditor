@@ -1,6 +1,6 @@
 import { memo, useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { useEditorStore } from "../store/editor";
+import { paneViewKey, useEditorPaneId, useEditorStore } from "../store/editor";
 import Preview from "./Preview";
 import { useRetainedTabs } from "../lib/retainedTabs";
 import { isMarkdown } from "../lib/lang";
@@ -41,8 +41,9 @@ function PreviewSlot({
   // Captured ONCE on mount — the initial-scroll-line is whatever the editor
   // had saved for this tab when this Preview first appeared. Later edits to
   // the editor's position don't retroactively re-snap the preview.
+  const paneId = useEditorPaneId();
   const [initialScrollLine] = useState(
-    () => useEditorStore.getState().tabPositions[tabId]?.scrollTopLine,
+    () => useEditorStore.getState().tabPositions[paneViewKey(tabId, paneId)]?.scrollTopLine,
   );
   return (
     <Preview

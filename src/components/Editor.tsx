@@ -47,7 +47,8 @@ import {
 } from "@codemirror/language";
 import { islandDark } from "../lib/islandDarkTheme";
 import { islandLight } from "../lib/islandLightTheme";
-import { detectLang, isMarkdown, isCsv, isImageFile, isPdfFile, isAudioFile, isVideoFile, isHexFile, isXmindFile } from "../lib/lang";
+import { isMarkdown, isImageFile, isPdfFile, isAudioFile, isVideoFile, isHexFile, isXmindFile, detectLang } from "../lib/lang";
+import { isAbsolutePath } from "../lib/pathUtil";
 import { useEditorPaneId, paneViewKey, useEditorStore, type DiffSpec } from "../store/editor";
 import DiffView from "./DiffView";
 // XmindView loads the local SVG canvas and lossless XMind document model.
@@ -235,12 +236,19 @@ function TextEditor({
   const minimapCompartment = useRef(new Compartment());
   const completionCompartment = useRef(new Compartment());
   const autoCloseCompartment = useRef(new Compartment());
+  const tableKeymapCompartment = useRef(new Compartment());
+  const colorPreviewCompartment = useRef(new Compartment());
   const softWrap = useEditorStore((s) => s.softWrap);
   const showIndentGuides = useEditorStore((s) => s.showIndentGuides);
   const showWhitespace = useEditorStore((s) => s.showWhitespace);
   const showMinimap = useEditorStore((s) => s.showMinimap);
   const autoCloseBrackets = useEditorStore((s) => s.autoCloseBrackets);
   const onChangeRef = useRef(onChange);
+  const filePathRef = useRef(filePath);
+  filePathRef.current = filePath;
+  const eolRef = useRef<"\r\n" | "\n">(detectEol(value));
+  const syncingFromStoreRef = useRef(false);
+  const syncedStoreValueRef = useRef(value);
   // Track the most recent text WE emitted via onChange. The `value` sync
   // effect below compares against this ref so a keystroke (CodeMirror →
   // onChange → setContent → store → re-render → new value prop) skips
@@ -275,9 +283,11 @@ function TextEditor({
   useEffect(() => {
     if (!hostRef.current) return;
 
+    const incomingInitial = value.includes("\r") ? value.replace(/\r\n?/g, "\n") : value;
+    eolRef.current = detectEol(value);
     const clampedInitialCursor =
       initialCursor != null
-        ? Math.max(0, Math.min(initialCursor, value.length))
+        ? initialSourceToLfOffset(value, initialCursor, incomingInitial.length)
         : undefined;
     const extensions = [
         lineNumbers(),
@@ -303,10 +313,10 @@ function TextEditor({
         // false from `run` falls through to whatever else is bound — same as
         // not registering the key at all from CodeMirror's perspective.
         keymap.of([
-          ...(tabId && isMarkdown(filePath) ? [
-            { key: "Mod-z", run: () => markdownHistory(false, tabId) },
-            { key: "Mod-Shift-z", run: () => markdownHistory(true, tabId) },
-            { key: "Mod-y", run: () => markdownHistory(true, tabId) },
+          ...(tabId ? [
+            { key: "Mod-z", run: (view: EditorView) => isMarkdown(filePathRef.current) ? markdownHistory(false, tabId) : textHistory(tabId, view) },
+            { key: "Mod-Shift-z", run: (view: EditorView) => isMarkdown(filePathRef.current) ? markdownHistory(true, tabId) : textHistory(tabId, view, true) },
+            { key: "Mod-y", run: (view: EditorView) => isMarkdown(filePathRef.current) ? markdownHistory(true, tabId) : textHistory(tabId, view, true) },
           ] : []),
           {
             key: "Mod-Alt-ArrowUp",
@@ -338,18 +348,13 @@ function TextEditor({
           // Shift-Alt-Down → copyLineDown, but Cmd+Shift+D is the muscle
           // memory most users come in with.
           { key: "Mod-Shift-d", run: copyLineDown, preventDefault: true },
-          // Markdown-only: Tab/Shift-Tab navigate between table cells. The
-          // handlers return false outside tables so the default Tab (indent)
-          // continues to work in code/prose. Gated on `isMarkdown(filePath)`
-          // to avoid the negligible cost on non-Markdown files entirely.
-          ...(isMarkdown(filePath) ? markdownTableKeymap : []),
+        ]),
+        // Markdown-only: Tab/Shift-Tab navigate between table cells. Reconfigured
+        // via compartment so Save As / Rename across .txt <-> .md updates live.
+        tableKeymapCompartment.current.of(isMarkdown(filePath) ? keymap.of(markdownTableKeymap) : []),
+        keymap.of([
           ...closeBracketsKeymap,
           ...defaultKeymap,
-          ...(tabId && !isMarkdown(filePath) ? [
-            { key: "Mod-z", run: (view: EditorView) => textHistory(tabId, view) },
-            { key: "Mod-Shift-z", run: (view: EditorView) => textHistory(tabId, view, true) },
-            { key: "Mod-y", run: (view: EditorView) => textHistory(tabId, view, true) },
-          ] : []),
           ...historyKeymap,
           ...searchKeymap,
           ...foldKeymap,
@@ -367,16 +372,21 @@ function TextEditor({
           isMarkdown(filePath) ? codeBlockCompletion() : [],
         ),
         // Color swatch widgets — only enabled for languages where color
-        // literals appear naturally. Enabling globally would noisily decorate
-        // identifiers like `rgb(...)` in unrelated code that happens to match.
-        colorPreviewSupported(filePath) ? colorPreview() : [],
+        // literals appear naturally. Reconfigured on filePath change.
+        colorPreviewCompartment.current.of(colorPreviewSupported(filePath) ? colorPreview() : []),
         documentStatsField,
         bookmarkExtension(),
         inspectionMarkers(),
         EditorView.updateListener.of((u) => {
-          if (tabId && !isMarkdown(filePath)) recordTextUpdate(tabId, u);
+          const isMd = isMarkdown(filePathRef.current);
+          if (tabId && !isMd) recordTextUpdate(tabId, u);
+          if (syncingFromStoreRef.current) {
+            if (u.docChanged && getActiveView() === u.view) setActiveView(u.view, tabId, syncedStoreValueRef.current);
+            return;
+          }
           if (u.docChanged) {
-            const next = u.state.doc.toString();
+            const rawLf = u.state.doc.toString();
+            const next = eolRef.current === "\r\n" ? rawLf.replace(/\n/g, "\r\n") : rawLf;
             // Stash before notifying upstream so the resulting React render
             // (which arrives as the `value` prop on the next tick) recognizes
             // its own echo and skips the sync effect's O(N) compare.
@@ -385,11 +395,12 @@ function TextEditor({
             onChangeRef.current(next);
           }
           if (u.selectionSet && !u.docChanged && getActiveView() === u.view) notifyActiveEditor();
-          if ((u.selectionSet || u.docChanged) && !deferredMarkdown.current && tabId && isMarkdown(filePath)) {
-            markdownViewState(tabId, useEditorStore.getState().tabs.find(t => t.id === tabId)?.content ?? u.state.doc.toString(), paneId).sourceCursor = u.state.selection.main.head;
+          if ((u.selectionSet || u.docChanged) && !deferredMarkdown.current && tabId && isMd) {
+            const headSource = lfToSourceOffset(u.state.doc, u.state.selection.main.head, eolRef.current === "\r\n");
+            markdownViewState(tabId, useEditorStore.getState().tabs.find(t => t.id === tabId)?.content ?? u.state.doc.toString(), paneId).sourceCursor = headSource;
           }
           if (u.selectionSet || u.docChanged) {
-            positionRef.current.cursor = u.state.selection.main.head;
+            positionRef.current.cursor = lfToSourceOffset(u.state.doc, u.state.selection.main.head, eolRef.current === "\r\n");
             schedulePositionFlush();
             // Update the StatusBar's selection-length readout. Sum every
             // range so multi-cursor selections still report a useful total.
@@ -402,14 +413,18 @@ function TextEditor({
         langCompartment.current.of([]),
         EditorView.domEventHandlers({
           paste: (e, view) => {
-            const items = e.clipboardData?.items;
+            const data = e.clipboardData;
+            const items = data?.items;
             if (!items) return false;
+            // Spreadsheet/rich-text copies often bundle a PNG thumbnail alongside
+            // text/plain or text/html. Only intercept pure image clipboards.
+            if (data.getData("text/plain") || data.getData("text/html")) return false;
             for (const item of items) {
               if (item.type.startsWith("image/")) {
                 const blob = item.getAsFile();
                 if (!blob) continue;
                 e.preventDefault();
-                handleImagePaste(blob, item.type, view);
+                void handleImagePaste(blob, item.type, view, tabId, () => filePathRef.current, () => viewRef.current === view);
                 return true;
               }
             }
@@ -432,9 +447,9 @@ function TextEditor({
     // on disk anymore.
     const cachedJSON = tabId && !noStateCache ? getEditorStateCache(cacheKey!) : undefined;
     let state: EditorState;
-    if (cachedJSON instanceof EditorState && cachedJSON.doc.toString() === value) {
+    if (cachedJSON instanceof EditorState && cachedJSON.doc.toString() === incomingInitial) {
       state = cachedJSON.update({ effects: StateEffect.reconfigure.of(extensions) }).state;
-    } else if (cachedJSON && (cachedJSON as { doc?: string }).doc === value) {
+    } else if (cachedJSON && (cachedJSON as { doc?: string }).doc === incomingInitial) {
       try {
         state = EditorState.fromJSON(
           cachedJSON,
@@ -443,7 +458,7 @@ function TextEditor({
         );
       } catch {
         state = EditorState.create({
-          doc: value,
+          doc: incomingInitial,
           selection:
             clampedInitialCursor != null
               ? EditorSelection.cursor(clampedInitialCursor)
@@ -453,7 +468,7 @@ function TextEditor({
       }
     } else {
       state = EditorState.create({
-        doc: value,
+        doc: incomingInitial,
         selection:
           clampedInitialCursor != null
             ? EditorSelection.cursor(clampedInitialCursor)
@@ -463,20 +478,20 @@ function TextEditor({
     }
 
     const view = new EditorView({ state, parent: hostRef.current });
-    if (tabId && !isMarkdown(filePath)) rememberTextState(tabId, view.state);
+    if (tabId && !isMarkdown(filePathRef.current)) rememberTextState(tabId, view.state);
     const removeFontZoom = installEditorFontZoom(view.scrollDOM, tabId, () => setFontZoomRevision((n) => n + 1));
     viewRef.current = view;
     // Capture native menu/gesture history before CodeMirror's own history plugin.
     const beforeNativeHistory = (event: InputEvent) => {
       if (!tabId || !["historyUndo", "historyRedo"].includes(event.inputType) || getActiveView() !== view) return;
       event.preventDefault(); event.stopPropagation();
-      if (isMarkdown(filePath)) markdownHistory(event.inputType === "historyRedo", tabId);
+      if (isMarkdown(filePathRef.current)) markdownHistory(event.inputType === "historyRedo", tabId);
       else textHistory(tabId, view, event.inputType === "historyRedo");
     };
     view.contentDOM.addEventListener("beforeinput", beforeNativeHistory, true);
-    if (active !== false) setActiveView(view, tabId);
+    if (active !== false) setActiveView(view, tabId, value);
 
-    // Restore first-visible line. Defer to next frame so CM has measured layout.
+    // Restore first-visible line (or scroll cursor into view on first deferred mount).
     if (initialScrollLine != null && initialScrollLine > 1) {
       const target = initialScrollLine;
       requestAnimationFrame(() => {
@@ -491,6 +506,12 @@ function TextEditor({
         } catch {
           /* doc shorter than expected, or layout not ready */
         }
+      });
+    } else if (clampedInitialCursor != null && clampedInitialCursor > 0) {
+      requestAnimationFrame(() => {
+        if (viewRef.current !== view) return;
+        suppressOutgoingUntil.current = Date.now() + 200;
+        view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: "center" }) });
       });
     }
 
@@ -538,12 +559,8 @@ function TextEditor({
       });
     };
     view.scrollDOM.addEventListener("scroll", onScrollEvt, { passive: true });
-    const composition = tabId && isMarkdown(filePath)
-      ? installMarkdownComposition(view.contentDOM, markdownSession(tabId, useEditorStore.getState().tabs.find(t => t.id === tabId)?.content ?? view.state.doc.toString()), { origin: "source" })
-      : null;
 
     return () => {
-      composition?.destroy();
       removeFontZoom();
       view.contentDOM.removeEventListener("beforeinput", beforeNativeHistory, true);
       view.scrollDOM.removeEventListener("scroll", onScrollEvt);
@@ -575,6 +592,42 @@ function TextEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Synchronize external store changes BEFORE restoring cursor on activation
+  // so Visual → Source maps sourceCursor against the updated document instead
+  // of clamping/shifting against the stale pre-visual text.
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    // Fast path: this `value` is our own echo (we just emitted it via the
+    // updateListener above). Skip the O(N) doc.toString() + string compare
+    // entirely — saves ~200 KB of allocation per keystroke on a 100 KB file.
+    // Reading edits already live in the store and shared Markdown history.
+    // Catch the hidden source view up once, before painting it on activation.
+    if (deferredMarkdown.current || lastEmittedRef.current === value) return;
+    eolRef.current = detectEol(value);
+    // CodeMirror stores line breaks as LF. Normalize incoming CRLF before
+    // diffing so untouched files, reloads, and undo never rewrite CRLF to LF.
+    const incoming = value.includes("\r") ? value.replace(/\r\n?/g, "\n") : value;
+    if (view.state.doc.toString() === incoming) {
+      lastEmittedRef.current = value;
+      if (getActiveView() === view) setActiveView(view, tabId, value);
+      return;
+    }
+    const change = sourceChange(view.state.doc.toString(), incoming);
+    syncingFromStoreRef.current = true;
+    syncedStoreValueRef.current = value;
+    lastEmittedRef.current = value;
+    try {
+      if (isMarkdown(filePath)) {
+        view.dispatch({ changes: { from: change.from, to: change.from + change.removed.length, insert: change.inserted }, annotations: Transaction.addToHistory.of(false) });
+      } else {
+        view.dispatch({ changes: { from: change.from, to: change.from + change.removed.length, insert: change.inserted }, annotations: [textProjectionSync.of(true), Transaction.addToHistory.of(false)] });
+      }
+    } finally {
+      syncingFromStoreRef.current = false;
+    }
+  }, [value, active, visible, filePath]);
+
   // Toolbar / undo target. EditorHost mounts every visited tab's Editor and
   // toggles `display` on the wrappers; `setActiveView` from the mount effect
   // above alone would freeze on whichever Editor mounted LAST (always the
@@ -585,12 +638,22 @@ function TextEditor({
   useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    if (active === false) { if (getActiveView() === view) setActiveView(null); return; }
+    if (active === false) {
+      if (getActiveView() === view) {
+        setActiveView(null);
+        useEditorStore.getState().setActiveSelectionLength(0);
+      }
+      return;
+    }
     if (active === undefined) return;
-    setActiveView(view, tabId);
-    if (tabId && isMarkdown(filePath)) {
-      const cursor = markdownViewState(tabId, useEditorStore.getState().tabs.find(t => t.id === tabId)?.content ?? view.state.doc.toString(), paneId).sourceCursor;
-      if (cursor !== null) view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, cursor) }, scrollIntoView: true });
+    const liveValue = (tabId && useEditorStore.getState().tabs.find(t => t.id === tabId)?.content) ?? value;
+    setActiveView(view, tabId, liveValue);
+    if (tabId && isMarkdown(filePathRef.current)) {
+      const cursor = markdownViewState(tabId, liveValue, paneId).sourceCursor;
+      if (cursor !== null) {
+        const lfCursor = sourceToLfOffset(view.state.doc, cursor, eolRef.current === "\r\n");
+        view.dispatch({ selection: { anchor: lfCursor }, scrollIntoView: true });
+      }
     }
     view.requestMeasure();
     useEditorStore.getState().setActiveSelectionLength(view.state.selection.ranges.reduce((n, r) => n + r.to - r.from, 0));
@@ -653,31 +716,6 @@ function TextEditor({
     observer.observe(dom);
     return () => observer.disconnect();
   }, [externalScrollLine]);
-
-  useLayoutEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    // Fast path: this `value` is our own echo (we just emitted it via the
-    // updateListener above). Skip the O(N) doc.toString() + string compare
-    // entirely — saves ~200 KB of allocation per keystroke on a 100 KB file.
-    // Reading edits already live in the store and shared Markdown history.
-    // Catch the hidden source view up once, before painting it on activation.
-    if (deferredMarkdown.current || lastEmittedRef.current === value) return;
-    // Slow path: external source updated `value` (persistence reload,
-    // external file watch, programmatic setContent). Diff doc against the
-    // new value, replace if different.
-    // CodeMirror stores line breaks as LF. A CSV mode toggle must not diff
-    // that projection against raw CRLF offsets or rewrite an untouched file.
-    const incoming = isCsv(filePath) ? value.replace(/\r\n?/g, "\n") : value;
-    if (view.state.doc.toString() === incoming) return;
-    if (isMarkdown(filePath)) {
-      const change = sourceChange(view.state.doc.toString(), incoming);
-      view.dispatch({ changes: { from: change.from, to: change.from + change.removed.length, insert: change.inserted }, annotations: Transaction.addToHistory.of(false) });
-    } else {
-      const change = sourceChange(view.state.doc.toString(), incoming);
-      view.dispatch({ changes: { from: change.from, to: change.from + change.removed.length, insert: change.inserted }, annotations: [textProjectionSync.of(true), Transaction.addToHistory.of(false)] });
-    }
-  }, [value, active, visible, filePath]);
 
   useEffect(() => {
     viewRef.current?.dispatch({
@@ -762,12 +800,25 @@ function TextEditor({
   }, [filePath]);
 
   useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: completionCompartment.current.reconfigure(
-        isMarkdown(filePath) ? codeBlockCompletion() : [],
-      ),
+    const view = viewRef.current;
+    if (!view) return;
+    const isMd = isMarkdown(filePath);
+    view.dispatch({
+      effects: [
+        completionCompartment.current.reconfigure(isMd ? codeBlockCompletion() : []),
+        tableKeymapCompartment.current.reconfigure(isMd ? keymap.of(markdownTableKeymap) : []),
+        colorPreviewCompartment.current.reconfigure(colorPreviewSupported(filePath) ? colorPreview() : []),
+      ],
     });
-  }, [filePath]);
+    if (tabId && !isMd) rememberTextState(tabId, view.state);
+    if (!tabId || !isMd) return;
+    const composition = installMarkdownComposition(
+      view.contentDOM,
+      markdownSession(tabId, useEditorStore.getState().tabs.find(t => t.id === tabId)?.content ?? view.state.doc.toString()),
+      { origin: "source" },
+    );
+    return () => composition.destroy();
+  }, [filePath, tabId]);
 
   const buildCtxItems = (): MenuItem[] => {
     const view = viewRef.current;
@@ -843,7 +894,7 @@ async function doCut(view: EditorView) {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
-    /* fall through */
+    return;
   }
   if (isWindowCloseCommitted()) return;
   view.dispatch({ changes: { from, to, insert: "" } });
@@ -873,10 +924,20 @@ function doSelectAll(view: EditorView) {
   view.focus();
 }
 
-async function handleImagePaste(blob: File, mime: string, view: EditorView) {
-  const { workspaces, tabs, activeId } = useEditorStore.getState();
-  const active = tabs.find((t) => t.id === activeId) ?? null;
-  const filePath = active?.filePath ?? null;
+async function handleImagePaste(
+  blob: File,
+  mime: string,
+  view: EditorView,
+  tabId: string | undefined,
+  getFilePath: () => string | null,
+  isAlive: () => boolean,
+) {
+  const { workspaces } = useEditorStore.getState();
+  const filePath = getFilePath();
+  const isMd = isMarkdown(filePath);
+  const folder = isMd
+    ? documentImageDirectory(view.state.doc.toString(), filePath, useEditorStore.getState().markdownSettings.imageDirectory)
+    : "assets";
   let baseDir: string | null = null;
   if (filePath) {
     // Prefer the file's own directory (assets sit beside the doc)
@@ -886,33 +947,66 @@ async function handleImagePaste(blob: File, mime: string, view: EditorView) {
   if (!baseDir && workspaces.length > 0) {
     baseDir = workspaces[0];
   }
-  if (!baseDir) {
+  if (!baseDir && !isAbsolutePath(folder)) {
     void showError(tStatic("editor.pasteImageNoTarget"));
     return;
   }
-  const isMd = isMarkdown(filePath);
   const subtype = mime.split("/")[1]?.toLowerCase() ?? "png";
-  const ext = subtype === "jpeg" ? "jpg" : subtype;
-  const folder = isMd ? documentImageDirectory(view.state.doc.toString(), filePath, useEditorStore.getState().markdownSettings.imageDirectory) : "assets";
+  const ext = subtype === "jpeg" ? "jpg" : subtype === "svg+xml" ? "svg" : subtype.replace(/[^a-z0-9]/g, "") || "png";
   const name = `paste-${Date.now()}.${ext}`;
   const buf = await blob.arrayBuffer();
   const base64 = arrayBufferToBase64(buf);
   try {
-    await saveImage(baseDir, name, base64, folder);
+    await saveImage(baseDir ?? "", name, base64, folder);
     logInfo(`pasted image saved: ${folder}/${name} (${buf.byteLength} bytes)`);
   } catch (err) {
     logError(`paste image save failed: ${folder}/${name}`, err);
     if (!isWindowCloseCommitted()) void showError(tStatic("editor.saveImageFailed", { err: String(err) }));
     return;
   }
-  if (isWindowCloseCommitted()) return;
+  if (isWindowCloseCommitted() || !isAlive()) return;
+  if (tabId && !useEditorStore.getState().tabs.some((t) => t.id === tabId)) return;
   const rel = isMd ? markdownImageReference(folder, name) : `${folder}/${name}`;
   const insert = isMd ? `![](${/[\s()]/.test(rel) ? `<${rel}>` : rel})` : rel;
-  const pos = view.state.selection.main.from;
+  const { from, to } = view.state.selection.main;
   view.dispatch({
-    changes: { from: pos, insert },
-    selection: { anchor: pos + insert.length },
+    changes: { from, to, insert },
+    selection: { anchor: from + insert.length },
   });
+}
+
+function detectEol(text: string): "\r\n" | "\n" {
+  const nl = text.indexOf("\n");
+  return nl > 0 && text.charCodeAt(nl - 1) === 13 ? "\r\n" : "\n";
+}
+
+function initialSourceToLfOffset(raw: string, sourceOffset: number, lfLength: number): number {
+  const clamped = Math.max(0, Math.min(sourceOffset, raw.length));
+  if (!raw.includes("\r")) return Math.min(clamped, lfLength);
+  let cr = 0;
+  for (let i = 0; i < clamped; i++) {
+    if (raw.charCodeAt(i) === 13 && raw.charCodeAt(i + 1) === 10) cr++;
+  }
+  return Math.max(0, Math.min(lfLength, clamped - cr));
+}
+
+function lfToSourceOffset(doc: EditorState["doc"], lfOffset: number, crlf: boolean): number {
+  const clamped = Math.max(0, Math.min(doc.length, lfOffset));
+  return crlf ? clamped + (doc.lineAt(clamped).number - 1) : clamped;
+}
+
+function sourceToLfOffset(doc: EditorState["doc"], sourceOffset: number, crlf: boolean): number {
+  if (!crlf) return Math.max(0, Math.min(doc.length, sourceOffset));
+  if (sourceOffset <= 0) return 0;
+  let lo = 1, hi = doc.lines;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const line = doc.line(mid);
+    if (line.from + (mid - 1) <= sourceOffset) lo = mid;
+    else hi = mid - 1;
+  }
+  const line = doc.line(lo);
+  return Math.min(line.to, Math.max(line.from, sourceOffset - (lo - 1)));
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {

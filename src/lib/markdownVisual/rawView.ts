@@ -20,7 +20,26 @@ import { hydrateLocalImages } from "../localImgHydrate";
 import { documentImageRoot } from "../markdownImageSettings";
 import { tStatic } from "../i18n";
 import { markdownHistory } from "../markdownHistory";
-import { markdownSession } from "../markdownSession";
+import { markdownSession, sourceChange } from "../markdownSession";
+import { activeEditorElement } from "../editorFrame";
+import { isDomElement } from "./dom";
+
+function rawToLfOffset(raw: string, offset: number, lfLength: number): number {
+  const clamped = Math.max(0, Math.min(offset, raw.length));
+  if (!raw.includes("\r")) return Math.min(clamped, lfLength);
+  let cr = 0;
+  for (let i = 0; i < clamped; i++) if (raw.charCodeAt(i) === 13 && raw.charCodeAt(i + 1) === 10) cr++;
+  return Math.max(0, Math.min(lfLength, clamped - cr));
+}
+function lfToRawOffset(raw: string, lfOffset: number): number {
+  if (!raw.includes("\r\n")) return Math.max(0, Math.min(lfOffset, raw.length));
+  let lf = 0, i = 0;
+  while (i < raw.length && lf < lfOffset) {
+    if (raw.charCodeAt(i) === 13 && raw.charCodeAt(i + 1) === 10) { i += 2; lf++; }
+    else { i++; lf++; }
+  }
+  return i;
+}
 import { logError } from "../logger";
 import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 
@@ -114,7 +133,12 @@ export function rawView(filePath: string | null, tabId: string, documentContext?
       dom.style.minHeight = `${dom.getBoundingClientRect().height}px`;
       generation++; controllers.forEach(controller => controller.abort()); controllers = []; preview.hidden = true;
       button.textContent = tStatic("common.confirm");
-      cm = new EditorView({ parent: editor, state: EditorState.create({ doc: node.textContent, selection: { anchor, head }, extensions: [
+      const rawText = node.textContent;
+      const lfText = rawText.includes("\r") ? rawText.replace(/\r\n?/g, "\n") : rawText;
+      const lfAnchor = rawToLfOffset(rawText, anchor, lfText.length);
+      const lfHead = rawToLfOffset(rawText, head, lfText.length);
+      const preserveCrlf = rawText.includes("\r\n");
+      cm = new EditorView({ parent: editor, state: EditorState.create({ doc: lfText, selection: { anchor: lfAnchor, head: lfHead }, extensions: [
         basicSetup, markdown({ base: markdownLanguage, extensions: [cjkMarkdownExtension] }), EditorView.lineWrapping,
         Prec.highest(keymap.of([indentWithTab, ...([-1, 1] as const).map(direction => ({ key: direction < 0 ? "ArrowUp" : "ArrowDown", run: () => {
           const selection = cm!.state.selection.main;
@@ -128,11 +152,14 @@ export function rawView(filePath: string | null, tabId: string, documentContext?
         EditorView.updateListener.of(update => {
           if (updating || !(update.docChanged || update.view.hasFocus && (update.selectionSet || update.focusChanged))) return;
           const pos = getPos(); if (pos === undefined) return;
-          const text = update.state.doc.toString();
+          const lfOut = update.state.doc.toString();
+          const text = preserveCrlf ? lfOut.replace(/\n/g, "\r\n") : lfOut;
           const tr = view.state.tr;
           if (update.docChanged) tr.replaceWith(pos + 1, pos + 1 + node.content.size, text ? view.state.schema.text(text) : []);
           const selection = update.state.selection.main;
-          tr.setSelection(TextSelection.create(tr.doc, pos + 1 + selection.anchor, pos + 1 + selection.head));
+          const rawAnchor = lfToRawOffset(text, selection.anchor);
+          const rawHead = lfToRawOffset(text, selection.head);
+          tr.setSelection(TextSelection.create(tr.doc, pos + 1 + rawAnchor, pos + 1 + rawHead));
           view.dispatch(tr);
         }),
       ] }) }); cm.focus();
@@ -140,11 +167,19 @@ export function rawView(filePath: string | null, tabId: string, documentContext?
     const blur = () => {
       const active = cm;
       // Let the destination receive focus and the current CM update finish
-      // before destroying its DOM; never steal focus back from neighboring prose.
+      // before destroying its DOM; never steal focus back from neighboring prose
+      // or destroy the editor while its right-click context menu is open.
       queueMicrotask(() => {
-        if (!destroyed && active && cm === active && !dom.contains(dom.ownerDocument.activeElement)) close(false);
+        if (destroyed || !active || cm !== active) return;
+        const focused = activeEditorElement();
+        if (dom.contains(dom.ownerDocument.activeElement) || (isDomElement(focused) && focused.closest(".md-editor-menu"))) return;
+        close(false);
       });
     };
+    const menuClosed = () => queueMicrotask(() => {
+      if (!destroyed && cm && !dom.contains(dom.ownerDocument.activeElement)) close(false);
+    });
+    view.dom.addEventListener("deditor-contextmenu-close", menuClosed);
     dom.addEventListener("focusout", blur);
     button.onclick = () => { if (view.editable) { if (cm) close(); else open(); } };
     preview.addEventListener("click", e => {
@@ -204,17 +239,23 @@ export function rawView(filePath: string | null, tabId: string, documentContext?
       setSelection(anchor, head) {
         if (!view.editable) return;
         open(anchor, head);
-        if (cm) { updating = true; cm.dispatch({ selection: { anchor, head } }); updating = false; cm.focus(); }
+        if (cm) {
+          const lfAnchor = rawToLfOffset(node.textContent, anchor, cm.state.doc.length);
+          const lfHead = rawToLfOffset(node.textContent, head, cm.state.doc.length);
+          updating = true; cm.dispatch({ selection: { anchor: lfAnchor, head: lfHead } }); updating = false; cm.focus();
+        }
       },
       update(next) {
         if (next.type !== node.type) return false;
         const changed = node.textContent !== next.textContent;
         node = next;
-        if (cm && cm.state.doc.toString() !== next.textContent) {
-          updating = true; cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: next.textContent } }); updating = false;
+        const nextLf = next.textContent.includes("\r") ? next.textContent.replace(/\r\n?/g, "\n") : next.textContent;
+        if (cm && cm.state.doc.toString() !== nextLf) {
+          const diff = sourceChange(cm.state.doc.toString(), nextLf);
+          updating = true; cm.dispatch({ changes: { from: diff.from, to: diff.from + diff.removed.length, insert: diff.inserted } }); updating = false;
         }
         if (changed) render(); return true;
-      }, destroy() { dom.removeEventListener("focusout", blur); controllers.forEach(controller => controller.abort()); view.dom.removeEventListener("deditor-document-change", documentChanged); view.dom.removeEventListener("deditor-editable-change", modeChanged); view.dom.removeEventListener("deditor-theme-change", themeChanged); view.dom.removeEventListener("deditor-image-root-change", imageRootChanged); clearMarkdownFragmentContext(view); destroyed = true; generation++; cm?.destroy(); },
+      }, destroy() { dom.removeEventListener("focusout", blur); view.dom.removeEventListener("deditor-contextmenu-close", menuClosed); controllers.forEach(controller => controller.abort()); view.dom.removeEventListener("deditor-document-change", documentChanged); view.dom.removeEventListener("deditor-editable-change", modeChanged); view.dom.removeEventListener("deditor-theme-change", themeChanged); view.dom.removeEventListener("deditor-image-root-change", imageRootChanged); clearMarkdownFragmentContext(view); destroyed = true; generation++; cm?.destroy(); },
     };
   };
 }

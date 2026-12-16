@@ -7,6 +7,8 @@ import { getVisualEditor, type VisualEditorBridge } from '../lib/markdownVisualB
 import { writeMarkdownClipboard, type MarkdownCopyFormat } from '../lib/markdownClipboard';
 import type { MarkdownClipboardPayload } from '../lib/markdownVisual/clipboardFormats';
 import { Button } from './ui/Button';
+import { observeEditorFrameDocuments } from '../lib/editorFrame';
+import { isDomNode } from '../lib/markdownVisual/dom';
 
 export default function MarkdownClipboardMenu({ visual }: { visual: VisualEditorBridge | null }) {
   const t = useT(), root = useRef<HTMLDivElement>(null);
@@ -24,9 +26,20 @@ export default function MarkdownClipboardMenu({ visual }: { visual: VisualEditor
   useEffect(() => {
     if (!snapshot) return;
     panel.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-    const outside = (event: MouseEvent) => { if (event.target instanceof Node && !root.current?.contains(event.target) && !panel.current?.contains(event.target)) setSnapshot(null); };
+    const outside = (event: MouseEvent) => { if (isDomNode(event.target) && !root.current?.contains(event.target) && !panel.current?.contains(event.target)) setSnapshot(null); };
+    const hide = () => setSnapshot(null);
+    const esc = (event: KeyboardEvent) => { if (event.key === 'Escape') setSnapshot(null); };
     document.addEventListener('mousedown', outside);
-    return () => document.removeEventListener('mousedown', outside);
+    document.addEventListener('keydown', esc);
+    const stopFrames = observeEditorFrameDocuments((doc) => {
+      doc.addEventListener('mousedown', hide);
+      doc.addEventListener('keydown', esc);
+      return () => {
+        doc.removeEventListener('mousedown', hide);
+        doc.removeEventListener('keydown', esc);
+      };
+    });
+    return () => { document.removeEventListener('mousedown', outside); document.removeEventListener('keydown', esc); stopFrames(); };
   }, [snapshot]);
   const execute = async (format?: MarkdownCopyFormat) => {
     if (!snapshot || busy) return;

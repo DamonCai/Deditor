@@ -3,7 +3,7 @@ import { MarkdownDocument } from "./document";
 import { setBlockType, toggleMark, wrapIn, lift } from "@milkdown/kit/prose/commands";
 import { wrapInList, liftListItem } from "@milkdown/kit/prose/schema-list";
 import { Slice } from "@milkdown/kit/prose/model";
-import { TextSelection } from "@milkdown/kit/prose/state";
+import { NodeSelection, TextSelection } from "@milkdown/kit/prose/state";
 import type { Node as ProseNode } from "@milkdown/kit/prose/model";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { VisualEditorBridge } from "../markdownVisualBridge";
@@ -66,7 +66,12 @@ export function visualCommands(view: EditorView, tabId: string, parse: (s: strin
     wrap(prefix, suffix) {
       const mark = view.state.schema.marks[names[prefix]];
       boundary();
-      if (mark) toggleMark(mark)(view.state, view.dispatch);
+      if (prefix === "$" && suffix === "$" && view.state.schema.nodes.math_inline) {
+        const { from: selFrom } = view.state.selection;
+        const tr = view.state.tr.replaceSelectionWith(view.state.schema.nodes.math_inline.create({ value: selected }));
+        if (!selected) tr.setSelection(NodeSelection.create(tr.doc, Math.min(selFrom, tr.doc.content.size - 1)));
+        view.dispatch(tr.scrollIntoView());
+      } else if (mark) toggleMark(mark)(view.state, view.dispatch);
       else insert(prefix + selected + suffix, false);
       boundary(); focus();
     },
@@ -93,19 +98,45 @@ export function visualCommands(view: EditorView, tabId: string, parse: (s: strin
           });
           return [...items];
         };
-        const taskItems = prefix === "- [ ] " ? selectedItems() : [];
-        const removeTasks = taskItems.length > 0 && taskItems.every(pos => typeof view.state.doc.nodeAt(pos)?.attrs.checked === "boolean");
+        const items = selectedItems();
+        const hasTasks = items.some(pos => typeof view.state.doc.nodeAt(pos)?.attrs.checked === "boolean");
+        const removeTasks = prefix === "- [ ] " && items.length > 0 && items.every(pos => typeof view.state.doc.nodeAt(pos)?.attrs.checked === "boolean");
         let listDepth = $from.depth;
         while (listDepth > 0 && ![nodes.bullet_list, nodes.ordered_list].includes($from.node(listDepth).type)) listDepth--;
         if (removeTasks) {
           const tr = view.state.tr;
-          for (const pos of taskItems) tr.setNodeMarkup(pos, undefined, { ...tr.doc.nodeAt(pos)!.attrs, checked: null, taskIndent: 0 });
+          for (const pos of items) tr.setNodeMarkup(pos, undefined, { ...tr.doc.nodeAt(pos)!.attrs, checked: null, taskIndent: 0 });
           view.dispatch(tr);
           liftListItem(nodes.list_item)(view.state, view.dispatch);
+        } else if (listDepth && prefix === "- " && $from.node(listDepth).type === type && hasTasks) {
+          // Convert task items to plain bullet items, matching Source mode.
+          const tr = view.state.tr;
+          for (const pos of items) {
+            const item = tr.doc.nodeAt(pos);
+            if (item && typeof item.attrs.checked === "boolean") tr.setNodeMarkup(pos, undefined, { ...item.attrs, checked: null, taskIndent: 0 });
+          }
+          if (tr.docChanged) view.dispatch(tr);
+        } else if (listDepth && prefix !== "- [ ] " && $from.node(listDepth).type === type) {
+          liftListItem(nodes.list_item)(view.state, view.dispatch);
+        } else if (listDepth && $from.node(listDepth).type !== type) {
+          const tr = view.state.tr;
+          if (prefix === "1. ") {
+            // Strip task checkboxes when converting a task list to an ordered list.
+            const listPos = $from.before(listDepth);
+            const listNode = tr.doc.nodeAt(listPos)!;
+            let itemPos = listPos + 1;
+            listNode.forEach(child => {
+              if (child.type === nodes.list_item && typeof child.attrs.checked === "boolean") {
+                tr.setNodeMarkup(itemPos, undefined, { ...child.attrs, checked: null, taskIndent: 0 });
+              }
+              itemPos += child.nodeSize;
+            });
+          }
+          tr.setNodeMarkup($from.before(listDepth), type);
+          view.dispatch(tr);
+        } else if (!listDepth && type) {
+          wrapInList(type)(view.state, view.dispatch);
         }
-        else if (listDepth && prefix !== "- [ ] " && $from.node(listDepth).type === type) liftListItem(nodes.list_item)(view.state, view.dispatch);
-        else if (listDepth && $from.node(listDepth).type !== type) view.dispatch(view.state.tr.setNodeMarkup($from.before(listDepth), type));
-        else if (!listDepth && type) wrapInList(type)(view.state, view.dispatch);
         if (prefix === "- [ ] " && !removeTasks) {
           const tr = view.state.tr;
           for (const pos of selectedItems()) {
@@ -115,7 +146,7 @@ export function visualCommands(view: EditorView, tabId: string, parse: (s: strin
           if (tr.docChanged) view.dispatch(tr);
         }
       }
-      focus();
+      boundary(); focus();
     },
     background(color) {
       if (!view.editable) return;
@@ -138,17 +169,23 @@ export function visualCommands(view: EditorView, tabId: string, parse: (s: strin
       boundary();
       const type = view.state.schema.marks[property === "color" ? "deditor_color" : "deditor_background"];
       const mark = type.create({ color });
-      const { from, to } = view.state.selection;
+      const selection = view.state.selection;
       const tr = view.state.tr;
-      if (from === to) tr.addStoredMark(mark); else tr.addMark(from, to, mark);
-      view.dispatch(tr); focus();
+      if (selection instanceof CellSelection) {
+        selection.forEachCell((cell, pos) => tr.addMark(pos + 1, pos + cell.nodeSize - 1, mark));
+      } else if (selection.empty) {
+        tr.addStoredMark(mark);
+      } else {
+        tr.addMark(selection.from, selection.to, mark);
+      }
+      view.dispatch(tr); boundary(); focus();
     },
     link(url, text) {
       boundary();
       const { from: start, to: end } = view.state.selection;
       const label = text || selected || tStatic("md.linkDefaultText");
       const mark = view.state.schema.marks.link.create({ href: url.trim() });
-      view.dispatch(view.state.tr.replaceWith(start, end, view.state.schema.text(label, [mark])).scrollIntoView()); focus();
+      view.dispatch(view.state.tr.replaceWith(start, end, view.state.schema.text(label, [mark])).scrollIntoView()); boundary(); focus();
     },
     capture() {
       const captured = view.state.doc, selection = view.state.selection, storedMarks = view.state.storedMarks;

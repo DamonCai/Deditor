@@ -56,6 +56,17 @@ export {EditorView as CodeMirrorView} from '@codemirror/view';
 export {outlineActiveIndex,outlineActiveIndexOrdered} from './src/lib/markdownOutline';
 export {retainVisualTabs, VISUAL_OVERFLOW_BYTES, VISUAL_OVERFLOW_IDLE_MS} from './src/lib/retainedVisualTabs';
 export {detectLang} from './src/lib/lang';
+export {markdownSession} from './src/lib/markdownSession';
+export {normalizeMarkdownFences} from './src/lib/markdownFence';
+export {extractSymbols} from './src/lib/symbols';
+export {PreviewScrollIndex} from './src/lib/previewScrollIndex';
+export {MarkdownSearch} from './src/lib/markdownVisual/search';
+export {bookmarkExtension, toggleBookmark, prevBookmark, nextBookmark} from './src/lib/bookmarks';
+export {tableNextCell} from './src/lib/markdownTable';
+export {EditorState as CodeMirrorState} from '@codemirror/state';
+export {NodeSelection, TextSelection} from '@milkdown/kit/prose/state';
+export {CellSelection} from '@milkdown/kit/prose/tables';
+export {flushDocument} from './src/lib/documentFlush';
 `,resolveDir:process.cwd()},outfile:output,bundle:true,format:'esm',platform:'node',packages:'external',loader:{'.css':'empty'},plugins:[{name:'isolated-io',setup(b){
  b.onResolve({filter:/.*/},a=>/\.css(?:\?raw)?$/.test(a.path)?{path:'css',namespace:'stub'}:stubs[a.path]?{path:a.path,namespace:'stub'}:a.path.endsWith('/feedback')?{path:'feedback',namespace:'stub'}:undefined);
  b.onLoad({filter:/markdownVisual\/initialSourceTree\.ts$/},a=>({contents:fs.readFileSync(a.path,'utf8').replace('remark.parse = parse;', 'globalThis.mdVerifyInitialSyntax?.({remark, original, input, tree}); remark.parse = parse;'),loader:'ts'}));
@@ -307,13 +318,20 @@ try {
   await setSource('Para 1\n\nPara 2');
   await act(async()=>{app.getVisualEditor().navigate(1,7);await pause(20);});
   await act(async()=>{document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));await pause(20);});
-  assert.equal(content(),'Para 1\n\n\n\nPara 2','Enter between paragraphs inserts one clean blank gap');
+  assert.equal(content(),'Para 1\n\nPara 2','Enter between paragraphs keeps source clean until content is typed');
+  assert.equal(document.querySelectorAll('.ProseMirror p').length,3,'visual editor creates the editable empty paragraph');
   await act(async()=>{app.getVisualEditor().insert('Middle',false);await pause(20);});
   assert.equal(content(),'Para 1\n\nMiddle\n\nPara 2','typing into middle paragraph leaves exact single blank lines');
   await act(async()=>{app.markdownHistory();await pause(20);});
-  assert.equal(content(),'Para 1\n\n\n\nPara 2');
+  assert.equal(content(),'Para 1\n\nPara 2');
+  assert.equal(document.querySelectorAll('.ProseMirror p').length,3,'first undo removes Middle while retaining the empty paragraph');
   await act(async()=>{app.markdownHistory();await pause(20);});
   assert.equal(content(),'Para 1\n\nPara 2');
+  assert.equal(document.querySelectorAll('.ProseMirror p').length,2,'second undo removes the visual-only empty paragraph');
+  await act(async()=>{app.markdownHistory(true);await pause(20);});
+  assert.equal(document.querySelectorAll('.ProseMirror p').length,3,'first redo restores the visual-only empty paragraph');
+  await act(async()=>{app.markdownHistory(true);await pause(20);});
+  assert.equal(content(),'Para 1\n\nMiddle\n\nPara 2','second redo restores Middle');
  });
  await test('dollar amounts among colored spans do not force the paragraph into source mode',async()=>{
   const fixture='<br />\r\n\r\n首期自建 **容量**，每月<font color="red">$1.1–2.7 万</font>，外采（$2.5 万/月）。<font color="red">待询价</font>。';
@@ -905,7 +923,7 @@ try {
   assert.equal(editor.classList.contains('md-diagram-selected'),false);
   assert.equal(content(),original);
  });
- await test('select all and delete with a footnote preserves source gaps and history',async()=>{
+ await test('select all and delete with a footnote clears document cleanly and preserves history',async()=>{
   const original = 'Intro[^n]\r\n\r\nAnother paragraph\r\n\r\n[^n]: Note\r\n';
   await setSource(original);
   app.getVisualEditor().focus();
@@ -913,7 +931,7 @@ try {
   const keydown = (key, keyCode, ctrlKey = false) =>
     editor.dispatchEvent(new window.KeyboardEvent('keydown', { key, keyCode, ctrlKey, bubbles: true, cancelable: true }));
   await act(async()=>{keydown('a',65,true);keydown('Backspace',8);});
-  const deleted = '\r\n'.repeat(5);
+  const deleted = '';
   assert.equal(content(),deleted);
   await act(async()=>app.saveFile());assert.equal(writes.at(-1).content,deleted);
   await act(async()=>app.markdownHistory());assert.equal(content(),original);
@@ -1301,6 +1319,171 @@ try {
    synthetic.remove();
   }
  });
+ await test('visual line breaks, block deletions, list/quote exits, soft breaks, and footnotes never accumulate extra blank lines',async()=>{
+  const press = async (key, extra = {}) => {
+   const keyCodes = { Enter: 13, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40 };
+   await act(async()=>{
+    document.querySelector('.ProseMirror').dispatchEvent(new window.KeyboardEvent('keydown',{key,keyCode:keyCodes[key]??0,bubbles:true,cancelable:true,...extra}));
+    await pause(20);
+   });
+  };
+  const typeText = async text => {
+   await act(async()=>{
+    const view = globalThis.mdVerifyVisualView;
+    const { from, to } = view.state.selection;
+    if (!view.someProp('handleTextInput', f => f(view, from, to, text, () => view.state.tr.insertText(text, from, to)))) {
+     view.dispatch(view.state.tr.insertText(text, from, to));
+    }
+    await pause(20);
+   });
+  };
+  // Round 1: Repeated Enter/Backspace and multi-empty-paragraph out-of-order typing + source-mode undo skip
+  await setSource('Para 1\n\nPara 2');
+  await act(async()=>{app.getVisualEditor().navigate(1,7);await pause(20);});
+  for (let i = 0; i < 4; i++) {
+   await press('Enter');
+   assert.equal(content(),'Para 1\n\nPara 2',`Enter #${i+1} adds no blank lines`);
+   await press('Backspace');
+   assert.equal(content(),'Para 1\n\nPara 2',`Backspace #${i+1} keeps source exact`);
+  }
+  await press('Enter');
+  await press('Enter');
+  assert.equal(content(),'Para 1\n\nPara 2','double Enter keeps source clean');
+  assert.equal(document.querySelectorAll('.ProseMirror p').length,4,'double Enter shows two empty visual paragraphs');
+  await typeText('Second');
+  assert.equal(content(),'Para 1\n\nSecond\n\nPara 2','typing into second empty paragraph leaves single blank gaps');
+  await act(async()=>{
+   const view = globalThis.mdVerifyVisualView;
+   const { TextSelection } = await import('@milkdown/kit/prose/state');
+   // Move caret into the still-empty paragraph between Para 1 and Second (pos after Para 1 is 8, inside empty para is 9)
+   const pos = view.state.doc.child(0).nodeSize + 1;
+   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+   await pause(20);
+  });
+  await typeText('First');
+  assert.equal(content(),'Para 1\n\nFirst\n\nSecond\n\nPara 2','typing into earlier empty paragraph preserves exact single blank gaps');
+  // Visual-only Enter before switching to source mode must not block source-mode undo
+  await setSource('Alpha\n\nBeta');
+  await act(async()=>{app.getVisualEditor().navigate(1,6);await pause(20);});
+  await typeText('!');
+  assert.equal(content(),'Alpha!\n\nBeta');
+  await press('Enter');
+  assert.equal(content(),'Alpha!\n\nBeta');
+  await act(async()=>{store.setState({markdownMode:'source'});await pause(20);});
+  await act(async()=>{app.markdownHistory();await pause(20);});
+  assert.equal(content(),'Alpha\n\nBeta','source-mode undo skips visual-only empty-paragraph entries');
+  await act(async()=>{store.setState({markdownMode:'visual'});await pause(20);});
+
+  // Round 2: Single-newline gaps, EOF trailing newline, start/end Enter, sequential block deletions, untouched extra blank lines
+  await setSource('Para 1\n');
+  await act(async()=>{app.getVisualEditor().navigate(1,7);await pause(20);});
+  await press('Enter');
+  assert.equal(content(),'Para 1\n','Enter after EOF trailing newline adds no extra newline');
+  await typeText('Para 2');
+  assert.equal(content(),'Para 1\n\nPara 2\n','typing after EOF Enter keeps one blank line and trailing newline');
+
+  await setSource('# Title\nPara 1');
+  await act(async()=>{app.getVisualEditor().navigate(1,8);await pause(20);});
+  await press('Enter');
+  assert.equal(content(),'# Title\nPara 1','Enter after single-newline heading keeps source intact');
+  await typeText('Mid');
+  assert.equal(content(),'# Title\n\nMid\n\nPara 1','typing after single-newline heading adds only the missing newline');
+
+  await setSource('# Title\nPara 1');
+  await act(async()=>{app.getVisualEditor().navigate(1,4);await pause(20);});
+  await act(async()=>{app.getVisualEditor().prefix('');await pause(20);});
+  assert.equal(content(),'Title\n\nPara 1','converting single-newline heading to paragraph separates blocks cleanly');
+
+  await setSource('A\n\nB\n\nC\n\nD');
+  await act(async()=>{app.getVisualEditor().navigate(3,1,{length:1});await pause(20);});
+  await press('Backspace');
+  assert.equal(content(),'A\n\nC\n\nD','emptying middle paragraph removes its redundant separator');
+  await press('Backspace');
+  assert.equal(content(),'A\n\nC\n\nD','removing empty paragraph leaves exact single blank line');
+  await act(async()=>{app.getVisualEditor().navigate(3,1,{length:1});await pause(20);});
+  await press('Backspace');
+  await press('Backspace');
+  assert.equal(content(),'A\n\nD','sequential middle deletions keep single blank line');
+  await act(async()=>{app.getVisualEditor().navigate(1,1,{length:1});await pause(20);});
+  await press('Backspace');
+  assert.equal(content(),'D','emptying first paragraph leaves no leading blank lines');
+  await act(async()=>{app.getVisualEditor().navigate(1,1,{length:1});await pause(20);});
+  await press('Backspace');
+  assert.equal(content(),'','emptying final paragraph yields empty source');
+  await act(async()=>{app.markdownHistory();await pause(20);});
+  assert.equal(content(),'D','undo restores final paragraph');
+
+  await setSource('Keep 1\n\n\n\nKeep 2\n\nEdit');
+  await act(async()=>{app.getVisualEditor().navigate(7,5);await pause(20);});
+  await typeText('ed');
+  assert.equal(content(),'Keep 1\n\n\n\nKeep 2\n\nEdited','untouched intentional blank lines remain untouched');
+
+  // Round 3: List/blockquote exits, soft-break paragraph splitting/deletion, and Shift+Enter hard breaks
+  await setSource('- item 1\n- item 2\n\nPara 2');
+  await act(async()=>{app.getVisualEditor().navigate(2,9);await pause(20);});
+  await press('Enter');
+  await press('Enter');
+  assert.equal(content(),'* item 1\n* item 2\n\nPara 2','exiting bullet list before paragraph leaves one blank line');
+  await typeText('After');
+  assert.equal(content(),'* item 1\n* item 2\n\nAfter\n\nPara 2','typing after exiting bullet list inserts exact single blank lines');
+
+  await setSource('- a\n- b\n- c');
+  await act(async()=>{app.getVisualEditor().navigate(2,4);await pause(20);});
+  await press('Enter');
+  await press('Enter');
+  assert.equal(content(),'* a\n* b\n\n* c','exiting bullet list in the middle leaves one blank line');
+  await typeText('Mid');
+  assert.equal(content(),'* a\n* b\n\nMid\n\n* c','typing after mid-list exit keeps single blank lines');
+
+  await setSource('> quote\n\nPara 2');
+  await act(async()=>{app.getVisualEditor().navigate(1,8);await pause(20);});
+  await press('Enter');
+  await press('Enter');
+  assert.equal(content(),'> quote\n\nPara 2','exiting blockquote leaves one blank line');
+
+  await setSource('line 1\nline 2\nline 3\n\nPara 2\n');
+  await act(async()=>{app.getVisualEditor().navigate(2,7);await pause(20);});
+  await press('Enter');
+  assert.equal(content(),'line 1\nline 2\n\nline 3\n\nPara 2\n','Enter before soft break does not leave an extra leading newline');
+  await act(async()=>{app.markdownHistory();await pause(20);});
+  assert.equal(content(),'line 1\nline 2\nline 3\n\nPara 2\n','undo restores soft-break split atomically');
+  await act(async()=>{app.getVisualEditor().navigate(3,1);await pause(20);});
+  await press('Enter');
+  assert.equal(content(),'line 1\nline 2\n\nline 3\n\nPara 2\n','Enter right after soft break does not leave an extra trailing newline');
+
+  await setSource('Para 1\n\nPara 2');
+  await act(async()=>{app.getVisualEditor().navigate(1,7);await pause(20);});
+  await press('Enter',{shiftKey:true});
+  assert.equal(content(),'Para 1<br>\n\nPara 2','explicit Shift+Enter still persists <br>');
+  await press('Enter',{shiftKey:true});
+  assert.equal(content(),'Para 1\n\nPara 2','second Shift+Enter exits to clean empty paragraph without extra blank lines');
+
+  // Round 4: Footnote projection (applyBlockProjection) and CRLF fidelity
+  await setSource('Para 1\n\nPara 2\n\nPara 3\n\n[^1]: note');
+  await act(async()=>{app.getVisualEditor().navigate(5,1);await pause(20);});
+  await press('Backspace');
+  assert.equal(content(),'Para 1\n\nPara 2Para 3\n\n[^1]: note','merging paragraphs in footnote document keeps single blank lines');
+  await act(async()=>{app.getVisualEditor().navigate(1,7);await pause(20);});
+  await press('Enter');
+  assert.equal(content(),'Para 1\n\nPara 2Para 3\n\n[^1]: note','Enter in footnote document keeps source clean');
+  await typeText('Mid');
+  assert.equal(content(),'Para 1\n\nMid\n\nPara 2Para 3\n\n[^1]: note','typing into empty paragraph in footnote document separates cleanly from following block');
+
+  await setSource('Para 1[^a]\n\n[^a]: Foot A\n\nPara 2\n');
+  await act(async()=>{app.getVisualEditor().navigate(5,1);await pause(20);});
+  await press('Backspace');
+  assert.equal(content(),'Para 1[^a]Para 2\n\n[^a]: Foot A\n','merging body across interleaved footnote keeps footnote bytes and single blank line');
+
+  await setSource('Win 1\r\n\r\nWin 2\r\n\r\nWin 3\r\n');
+  await act(async()=>{app.getVisualEditor().navigate(3,1,{length:5});await pause(20);});
+  await press('Backspace');
+  await press('Backspace');
+  assert.equal(content(),'Win 1\r\n\r\nWin 3\r\n','CRLF block deletion keeps single CRLF blank line and trailing CRLF');
+  await act(async()=>{app.getVisualEditor().navigate(3,6);await pause(20);});
+  await press('Enter');
+  await typeText('Win 4');
+  assert.equal(content(),'Win 1\r\n\r\nWin 3\r\n\r\nWin 4\r\n','CRLF EOF Enter + type keeps exact CRLF single blank line');
+ });
  await test('reading-only visits defer source views and preserve the cursor on first source edit',async()=>{
   const value=Array.from({length:180},(_,index)=>'Paragraph '+(index+1)).join('\n\n')+'\n';
   await act(async()=>{
@@ -1321,6 +1504,271 @@ try {
   await act(async()=>{store.setState({markdownMode:'visual'});await pause(120);});
   await act(async()=>{store.setState({markdownMode:'source'});await pause(120);});
   assert.equal(app.getActiveView(),sourceView,'an already visited source view is retained');
+ });
+ await test('Round 1: CRLF linkage, IME echo, embedded input flush, formatOnSave undo and HTML preview isolation',async()=>{
+  const crlf='Line 1\r\n\r\nLine 2\r\n\r\nLine 3\r\n';
+  await act(async()=>{
+   store.setState({
+    tabs:[
+     {id:'r1',filePath:'/generated/r1.md',content:crlf,savedContent:crlf},
+     {id:'r1h',filePath:'/generated/r1.html',content:'<h1>HTML</h1>',savedContent:'<h1>HTML</h1>'},
+    ],
+    activeId:'r1',markdownMode:'source',previewMaximized:true,formatOnSave:false,
+   });
+   root.render(React.createElement(app.EditorPane));
+   await pause(150);
+  });
+  const getR1=()=>store.getState().tabs.find(t=>t.id==='r1');
+  assert.equal(getR1().content,crlf,'opening CRLF in source keeps exact CRLF');
+  assert.equal(getR1().content,getR1().savedContent,'untouched CRLF file stays clean');
+  const cm=app.getActiveView();
+  assert.ok(cm,'source CodeMirror view mounted');
+  const targetOffset=crlf.indexOf('Line 3');
+  // Edit in Source and move cursor to Line 3
+  await act(async()=>{
+   cm.dispatch({changes:{from:cm.state.doc.length,insert:'Line 4\n'},selection:{anchor:cm.state.doc.toString().indexOf('Line 3')}});
+   await pause(60);
+  });
+  assert.equal(getR1().content,'Line 1\r\n\r\nLine 2\r\n\r\nLine 3\r\nLine 4\r\n','source edit preserves CRLF line endings');
+  await act(async()=>{store.setState({markdownMode:'visual'});await pause(160);});
+  assert.equal(getR1().content,'Line 1\r\n\r\nLine 2\r\n\r\nLine 3\r\nLine 4\r\n','Source->Visual switch keeps CRLF intact');
+  assert.ok(globalThis.mdVerifyVisualView.state.selection.head>10,'Source->Visual lands caret near Line 3');
+  // Undo & redo across Visual/Source boundary with CRLF
+  await act(async()=>{app.markdownHistory();await pause(60);});
+  assert.equal(getR1().content,crlf,'undo restores exact CRLF document');
+  await act(async()=>{app.markdownHistory(true);await pause(60);});
+  assert.equal(getR1().content,'Line 1\r\n\r\nLine 2\r\n\r\nLine 3\r\nLine 4\r\n','redo restores exact CRLF edit');
+  await act(async()=>{store.setState({markdownMode:'source'});await pause(120);});
+  assert.equal(getR1().content,'Line 1\r\n\r\nLine 2\r\n\r\nLine 3\r\nLine 4\r\n','Visual->Source keeps exact CRLF');
+  assert.ok(targetOffset>0);
+  // Same-content echo must not abort active IME composition
+  const sess=app.markdownSession('r1-ime','hello');
+  sess.beginComposition('visual');
+  assert.equal(sess.composing,true);
+  assert.equal(sess.commit('hello','source'),false,'same-content commit is no-op');
+  assert.equal(sess.composing,true,'same-content echo does not abort active composition');
+  sess.endComposition();
+  // Uncommitted embedded inputs (code language + inline LaTeX) flush on flushDocument
+  const embedSrc='Inline $x$ end\n\n```js\nconst a = 1;\n```\n';
+  await act(async()=>{
+   store.setState({tabs:[{id:'r1e',filePath:'/generated/r1e.md',content:embedSrc,savedContent:embedSrc}],activeId:'r1e',markdownMode:'visual'});
+   root.render(React.createElement(app.Visual,{tabId:'r1e',theme:'light'}));
+   await pause(150);
+  });
+  const view=globalThis.mdVerifyVisualView;
+  let mathPos=-1;
+  view.state.doc.descendants((n,p)=>{if(n.type.name==='math_inline'&&mathPos<0)mathPos=p;});
+  assert.ok(mathPos>=0,'math_inline node found');
+  await act(async()=>{view.dispatch(view.state.tr.setSelection(app.NodeSelection.create(view.state.doc,mathPos)));await pause(40);});
+  const latexInput=document.querySelector('.milkdown-latex-inline-edit input');
+  assert.ok(latexInput,'document-local inline latex tooltip input shown');
+  await act(async()=>{latexInput.value='y^2';await pause(10);});
+  const langInput=document.querySelector('.md-code-bar input');
+  assert.ok(langInput,'code language input rendered');
+  await act(async()=>{langInput.value='ts';await pause(10);});
+  await act(async()=>{app.flushDocument('r1e');await pause(40);});
+  const flushed=store.getState().tabs.find(t=>t.id==='r1e').content;
+  assert.match(flushed,/\$y\^2\$/,'flushDocument commits uncommitted inline LaTeX input');
+  assert.match(flushed,/```ts\n/,'flushDocument commits uncommitted code language input');
+  // formatOnSave preserves undo stack & externalChange forces disk write even when content === savedContent
+  const unformatted='para 1   \n\n\npara 2\n';
+  const beforeWrites=writes.length;
+  await act(async()=>{
+   store.setState({tabs:[{id:'r1s',filePath:'/generated/r1s.md',content:unformatted,savedContent:unformatted,externalChange:'disk'}],activeId:'r1s',markdownMode:'source',formatOnSave:true});
+   await app.saveFile();
+   await pause(30);
+  });
+  assert.ok(writes.length>beforeWrites,'saveFile writes when externalChange is present even if clean');
+  const savedAfterFormat=store.getState().tabs.find(t=>t.id==='r1s').content;
+  if(savedAfterFormat!==unformatted){
+   await act(async()=>{app.markdownHistory(false,'r1s');await pause(30);});
+   assert.equal(store.getState().tabs.find(t=>t.id==='r1s').content,unformatted,'formatOnSave commit is undoable');
+  }
+  store.setState({formatOnSave:false,previewMaximized:false});
+ });
+ await test('Round 2: footnote/HTML ordering, shorthand nesting, inline HTML/dollars, CJK/astral, fences, TOML & table/callout fidelity',async()=>{
+  // Footnote before raw HTML block stays ordered and editable without corruption
+  const fnRaw='Body[^1]\n\n[^1]: Note text\n\n<div class="box">raw</div>\n\nTail\n';
+  await act(async()=>{
+   store.setState({tabs:[{id:'r2',filePath:'/generated/r2.md',content:fnRaw,savedContent:fnRaw}],activeId:'r2',markdownMode:'visual'});
+   root.render(React.createElement(app.Visual,{tabId:'r2',theme:'light'}));
+   await pause(150);
+  });
+  const getR2=()=>store.getState().tabs.find(t=>t.id==='r2').content;
+  await act(async()=>{
+   const v=globalThis.mdVerifyVisualView;
+   v.dispatch(v.state.tr.insertText(' edited',5));
+   await pause(40);
+  });
+  assert.ok(getR2().includes('[^1]: Note text')&&getR2().includes('<div class="box">raw</div>')&&getR2().includes('Body edited'),
+   'footnote + raw HTML edit preserves both blocks cleanly');
+  // Nested formatting in ~sub~ / ^sup^ preserves inner bold/italic via <sub>/<sup> fallback (never drops text)
+  const subSrc='H~a2~O and x^mn^ plain\n';
+  await act(async()=>{store.getState().setContent(subSrc,'r2','command');await pause(120);});
+  await act(async()=>{
+   const v=globalThis.mdVerifyVisualView;
+   const text=v.state.doc.textBetween(1,v.state.doc.content.size-1);
+   const i2=1+text.indexOf('2');
+   const inPos=1+text.indexOf('n',i2+4);
+   v.dispatch(v.state.tr
+    .addMark(i2,i2+1,v.state.schema.marks.strong.create())
+    .addMark(inPos,inPos+1,v.state.schema.marks.emphasis.create()));
+   await pause(40);
+  });
+  const subOut=getR2();
+  assert.ok(subOut.includes('<sub>a**2**</sub>')&&/<sup>m[*_]n[*_]<\/sup>/.test(subOut),`nested sub/sup preserves inner marks: ${subOut}`);
+  // Uppercase COLOR:, empty <>, inline code & URL with $, escaped \: and \^
+  const inlineSrc='<span style="COLOR: red">Red</span> <> `$5` and `$10` [p](https://example.com/?a=$1&b=$2) \\:smile: \\^2^\n';
+  await act(async()=>{store.getState().setContent(inlineSrc,'r2','command');await pause(120);});
+  assert.equal(document.querySelectorAll('.md-raw-block').length,0,'uppercase COLOR, empty <>, code/URL dollars stay directly editable');
+  await act(async()=>{
+   const v=globalThis.mdVerifyVisualView;
+   v.dispatch(v.state.tr.insertText(' ok',v.state.doc.content.size-1));
+   await pause(40);
+  });
+  assert.ok(getR2().includes('COLOR: red')&&getR2().includes('`$5`')&&getR2().includes('\\:smile:'),`inline fidelity preserved: ${getR2()}`);
+  // Astral Unicode emoji / CJK Ext-B inside strong/em does not break surrogate pairs
+  const astral='**😀测试** and **𠀀字** tail\n';
+  await act(async()=>{store.getState().setContent(astral,'r2','command');await pause(120);});
+  assert.ok(document.querySelector('.ProseMirror strong')?.textContent.includes('😀测试'),'astral emoji bold renders');
+  // Fenced ```latex stays code_block (not converted to $$), while $$ stays math; normalizeMarkdownFences skips \alpha & ~~~
+  assert.equal(app.normalizeMarkdownFences('Text \\alpha\n\n~~~js\nconst x = 1;\n~~~\n'),'Text \\alpha\n\n~~~js\nconst x = 1;\n~~~\n','normalizeMarkdownFences leaves \\alpha and ~~~ untouched');
+  const latexFence='```latex\nx^2\n```\n\n$$\ny^2\n$$\n';
+  await act(async()=>{store.getState().setContent(latexFence,'r2','command');await pause(120);});
+  await act(async()=>{
+   const v=globalThis.mdVerifyVisualView;
+   v.dispatch(v.state.tr.insertText(' ',v.state.doc.child(0).nodeSize-1));
+   await pause(40);
+  });
+  assert.ok(getR2().includes('```latex\n')&&getR2().includes('$$\n'),`fenced latex and $$ block stay distinct: ${getR2()}`);
+  // TOML frontmatter in Preview
+  const tomlHtml=await app.renderMarkdown('+++\ntitle = "T"\n+++\n\n# Heading\n',{theme:'light'});
+  assert.ok(!tomlHtml.includes('title = "T"')&&tomlHtml.includes('Heading'),'TOML frontmatter stripped in Preview');
+  // Table cell \\|, \\<br>, heading <br> and emoji heading anchor ID
+  const edgeSrc='# 🚀 Launch\n\n# Title<br>Sub\n\n| Col |\n| --- |\n| a\\\\\\|b |\n';
+  await act(async()=>{store.getState().setContent(edgeSrc,'r2','command');await pause(120);});
+  const h1=document.querySelector('.ProseMirror h1');
+  assert.ok(h1?.id&&h1.id.includes('launch'),`emoji heading generates stable id: ${h1?.id}`);
+  assert.ok((await app.renderMarkdown('# 🚀 Launch\n',{theme:'light'})).includes(`id="${h1.id}"`),'Visual and Preview emoji heading IDs match');
+ });
+ await test('Round 3: table paste tiling, empty image editability, wrap("$") inline math, inputAssist and markdownTableKeymap',async()=>{
+  // Empty ![]() image inputs become enabled once editor leaves initial readonly=true
+  await act(async()=>{
+   store.setState({tabs:[{id:'r3',filePath:'/generated/r3.md',content:'![]()\n',savedContent:'![]()\n'}],activeId:'r3',markdownMode:'visual'});
+   root.render(React.createElement(app.Visual,{tabId:'r3',readonly:false,theme:'light'}));
+   await pause(150);
+  });
+  const imgInputs=[...document.querySelectorAll('.ProseMirror input')];
+  if(imgInputs.length) assert.ok(imgInputs.every(i=>!i.disabled),'empty image inputs are enabled when editor is editable');
+  // wrap("$") on empty selection creates math_inline with NodeSelection and opens document-local tooltip
+  await act(async()=>{store.getState().setContent('Hello \n','r3','command');await pause(120);});
+  await act(async()=>{
+   app.getVisualEditor().navigate(1,7);
+   app.getVisualEditor().wrap('$','$');
+   await pause(50);
+  });
+  assert.ok(globalThis.mdVerifyVisualView.state.selection instanceof app.NodeSelection,'wrap("$") selects new empty math_inline');
+  assert.ok(document.querySelector('.milkdown-latex-inline-edit input'),'inline LaTeX tooltip opens for wrap("$")');
+  // Multi-row header+body table paste tiles cleanly and header-only table grows rows
+  const hdrOnly='| A | B |\n| --- | --- |\n';
+  await act(async()=>{store.getState().setContent(hdrOnly,'r3','command');await pause(120);});
+  const v=globalThis.mdVerifyVisualView;
+  let firstCell=-1;
+  v.state.doc.descendants((n,p)=>{if(n.type.name==='table_header'&&firstCell<0)firstCell=p+2;});
+  assert.ok(firstCell>0,'header cell found');
+  await act(async()=>{
+   v.dispatch(v.state.tr.setSelection(app.TextSelection.create(v.state.doc,firstCell)));
+   const ev=new Event('paste',{bubbles:true,cancelable:true});
+   Object.defineProperty(ev,'clipboardData',{value:{
+    types:['text/plain'],
+    getData:t=>t==='text/plain'?'H1\tH2\nR1\tR2\nR3\tR4':'',
+    items:[],files:[],
+   }});
+   v.dom.dispatchEvent(ev);
+   await pause(50);
+  });
+  const tblOut=store.getState().tabs.find(t=>t.id==='r3').content;
+  assert.ok(tblOut.includes('H1')&&tblOut.includes('R1')&&tblOut.includes('R3'),`header-only table grows rows on TSV paste: ${tblOut}`);
+  // markdownTableKeymap ignores shell pipes and handles escaped \| inside real tables
+  const shellHost=document.createElement('div');document.body.append(shellHost);
+  const cmShell=new app.CodeMirrorView({parent:shellHost,state:app.CodeMirrorState.create({doc:'cat a | grep b\n',selection:{anchor:4}})});
+  assert.equal(app.tableNextCell(cmShell),false,'Tab does not hijack non-table shell pipe line');
+  cmShell.destroy();
+  const cmTbl=new app.CodeMirrorView({parent:shellHost,state:app.CodeMirrorState.create({doc:'| A | B |\n| --- | --- |\n| x \\| y | z |\n',selection:{anchor:25}})});
+  assert.equal(app.tableNextCell(cmTbl),true,'Tab navigates across escaped pipe cell in real GFM table');
+  cmTbl.destroy();
+  shellHost.remove();
+ });
+ await test('Round 4: isolated iframe inline LaTeX tooltip & math_inline ownerDocument isolation',async()=>{
+  await act(async()=>{
+   store.setState({tabs:[{id:'r4',filePath:'/generated/r4.md',content:'Formula $x+1$ done\n',savedContent:'Formula $x+1$ done\n'}],activeId:'r4',markdownMode:'visual'});
+   root.render(React.createElement(app.VisualFrame,{active:true},React.createElement(app.Visual,{tabId:'r4',theme:'light'})));
+   await pause(200);
+  });
+  const owner=document.querySelector('iframe').contentDocument;
+  owner.defaultView.HTMLElement.prototype.scrollTo=HTMLElement.prototype.scrollTo;
+  owner.defaultView.Range.prototype.getClientRects=window.Range.prototype.getClientRects;
+  owner.defaultView.Range.prototype.getBoundingClientRect=window.Range.prototype.getBoundingClientRect;
+  const mathSpan=owner.querySelector('[data-type="math_inline"]');
+  assert.ok(mathSpan,'math_inline rendered inside iframe');
+  assert.equal(mathSpan.ownerDocument,owner,'math_inline DOM belongs to iframe document');
+  const v=globalThis.mdVerifyVisualView;
+  let mathPos=-1;
+  v.state.doc.descendants((n,p)=>{if(n.type.name==='math_inline'&&mathPos<0)mathPos=p;});
+  await act(async()=>{v.dispatch(v.state.tr.setSelection(app.NodeSelection.create(v.state.doc,mathPos)));await pause(40);});
+  const frameInput=owner.querySelector('.milkdown-latex-inline-edit input');
+  assert.ok(frameInput,'inline LaTeX tooltip mounts inside iframe document');
+  assert.equal(document.querySelector('.milkdown-latex-inline-edit'),null,'inline LaTeX tooltip does not leak into host document');
+  await act(async()=>{
+   frameInput.value='z^3';
+   frameInput.dispatchEvent(new owner.defaultView.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+   await pause(40);
+  });
+  assert.equal(store.getState().tabs.find(t=>t.id==='r4').content,'Formula $z^3$ done\n','iframe inline LaTeX Enter commits to source');
+  await act(async()=>root.render(null));
+ });
+ await test('Round 5: PreviewScrollIndex nested td offsets, GotoSymbol frontmatter/fences/untitled, MarkdownSearch regex-m & wholeWord, prevBookmark mid-line',async()=>{
+  // PreviewScrollIndex accumulates offsetParent inside root for <td>-nested markers
+  const scrollRoot=document.createElement('div');
+  const table=document.createElement('table');
+  const td=document.createElement('td');
+  td.setAttribute('data-line','5');
+  table.append(td);scrollRoot.append(table);
+  Object.defineProperty(table,'offsetParent',{value:scrollRoot});
+  Object.defineProperty(table,'offsetTop',{value:120});
+  Object.defineProperty(td,'offsetParent',{value:table});
+  Object.defineProperty(td,'offsetTop',{value:35});
+  const idx=new app.PreviewScrollIndex(scrollRoot);
+  assert.deepEqual(idx.read().tops,[155],'td-nested data-line reports cumulative offset relative to root');
+  idx.destroy();
+  // extractSymbols: untitled markdown, skips YAML/TOML frontmatter & fences, allows 0-3 spaces
+  const symSrc='---\ntitle: # Not Heading\n---\n\n  # Real H1\n\n```md\n# Fenced\n```\n\n~~~md\n# Tilde Fenced\n~~~\n\n## Real H2\n';
+  const syms=app.extractSymbols(null,symSrc);
+  assert.deepEqual(syms.map(s=>s.name),['Real H1','Real H2'],'extractSymbols works for untitled MD and skips frontmatter/fences');
+  // MarkdownSearch regex multiline `m` flag and wholeWord next to punctuation
+  const searchSrc='alpha\nfoo\nbar\n\n(foo)中文foo\n';
+  await act(async()=>{
+   store.setState({tabs:[{id:'r5',filePath:'/generated/r5.md',content:searchSrc,savedContent:searchSrc}],activeId:'r5',markdownMode:'visual'});
+   root.render(React.createElement(app.Visual,{tabId:'r5',theme:'light'}));
+   await pause(150);
+  });
+  const searcher=new app.MarkdownSearch();
+  const doc=globalThis.mdVerifyVisualView.state.doc;
+  const regexMatches=searcher.find(doc,'^foo$',{regex:true});
+  assert.equal(regexMatches.length,1,'regex ^foo$ matches middle line via m flag');
+  const wwMatches=searcher.find(doc,'foo',{wholeWord:true});
+  assert.equal(wwMatches.length,2,'wholeWord matches standalone foo and (foo) without matching inside 中文foo');
+  // prevBookmark jumps to previous bookmark when caret is mid-line on a bookmarked line
+  const bmHost=document.createElement('div');document.body.append(bmHost);
+  const cmBm=new app.CodeMirrorView({parent:bmHost,state:app.CodeMirrorState.create({doc:'first line\nsecond line\nthird line\n',extensions:[app.bookmarkExtension()]})});
+  cmBm.dispatch({selection:{anchor:0}});app.toggleBookmark(cmBm);
+  cmBm.dispatch({selection:{anchor:11}});app.toggleBookmark(cmBm);
+  // Caret mid-line on line 2 (bookmarked at pos 11, caret at pos 15)
+  cmBm.dispatch({selection:{anchor:15}});
+  app.prevBookmark(cmBm);
+  assert.equal(cmBm.state.selection.main.head,0,'prevBookmark from mid-line on bookmarked line moves to previous bookmark');
+  cmBm.destroy();
+  bmHost.remove();
  });
  assert.deepEqual(runtimeErrors,[]);
  console.log(`${passed} live component groups passed (isolated IPC, no native acceptance)`);

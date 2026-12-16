@@ -97,6 +97,26 @@ function expandSoftBreakParagraphs(doc: ProseNode, schema: ProseNode["type"]["sc
   return blocks;
 }
 
+export function destinationHtmlMarks(state: EditorView["state"]): readonly Mark[] | null {
+  const { selection, schema } = state;
+  const htmlMark = schema.marks.deditor_html;
+  if (!htmlMark) return null;
+  const { $from, $to, empty } = selection;
+  if (!$from.sameParent($to)) return null;
+  if (!empty) {
+    const run = $from.nodeAfter;
+    if (run?.isText && run.nodeSize >= selection.to - selection.from && run.marks.some(mark => mark.type === htmlMark)) {
+      return $from.marksAcross($to) ?? Mark.none;
+    }
+    return null;
+  }
+  const activeMarks = state.storedMarks ?? $from.marks();
+  if (activeMarks.some(mark => mark.type === htmlMark) && $from.nodeAfter?.marks.some(mark => mark.type === htmlMark)) {
+    return activeMarks;
+  }
+  return null;
+}
+
 /** Paste clipboard text without external HTML styling; parse Markdown cleanly outside code. */
 export function insertPlainText(view: EditorView, text: string, parse?: (source: string) => ProseNode) {
   if (!view.editable || view.composing || !text) return false;
@@ -104,27 +124,28 @@ export function insertPlainText(view: EditorView, text: string, parse?: (source:
   const normalized = text.replace(/\r\n?/g, "\n");
   const lines = normalized.split("\n");
   let tr = view.state.tr;
+  const preservedMarks = destinationHtmlMarks(view.state);
   if (selection.$from.parent.type.spec.code) tr = tr.insertText(normalized);
   else if (isInTable(view.state)) {
     const inlineLine = (line: string): ProseNode[] => {
       if (!line) return [];
-      if (!parse) return [schema.text(line)];
+      if (!parse) return [schema.text(line, preservedMarks ?? undefined)];
       const parsed = parse(line);
-      if (parsed.childCount !== 1 || parsed.firstChild?.type.name !== "paragraph") return [schema.text(line)];
+      if (parsed.childCount !== 1 || parsed.firstChild?.type.name !== "paragraph") return [schema.text(line, preservedMarks ?? undefined)];
       const paragraph = parsed.firstChild;
-      if (isUnformattedParagraph(paragraph) && paragraph.textContent === line.trim()) return [schema.text(line)];
+      if (isUnformattedParagraph(paragraph) && paragraph.textContent === line.trim()) return [schema.text(line, preservedMarks ?? undefined)];
       const nodes: ProseNode[] = [];
       const lead = line.match(/^[ \t]+/)?.[0];
       const trail = line.match(/[ \t]+$/)?.[0];
-      if (lead && !paragraph.textContent.startsWith(lead)) nodes.push(schema.text(lead));
+      if (lead && !paragraph.textContent.startsWith(lead)) nodes.push(schema.text(lead, preservedMarks ?? undefined));
       paragraph.forEach(child => nodes.push(child));
-      if (trail && !paragraph.textContent.endsWith(trail)) nodes.push(schema.text(trail));
+      if (trail && !paragraph.textContent.endsWith(trail)) nodes.push(schema.text(trail, preservedMarks ?? undefined));
       return nodes;
     };
     const nodes = lines.flatMap((line, i) => [...(i ? [schema.nodes.hardbreak.create()] : []), ...inlineLine(line)]);
     tr = tr.replaceSelection(new Slice(Fragment.from(nodes), 0, 0));
   } else if (!parse || !/[^\s]/.test(normalized)) {
-    if (lines.length === 1) tr = tr.replaceSelection(new Slice(Fragment.from(schema.text(normalized)), 0, 0));
+    if (lines.length === 1) tr = tr.replaceSelection(new Slice(Fragment.from(schema.text(normalized, preservedMarks ?? undefined)), 0, 0));
     else {
       const paragraphs = lines.map(line => schema.nodes.paragraph.create(null, line ? schema.text(line) : null));
       tr = tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1));
@@ -133,16 +154,12 @@ export function insertPlainText(view: EditorView, text: string, parse?: (source:
     const parsed = parse(normalized);
     const blocks = expandSoftBreakParagraphs(parsed, schema);
     if (!blocks.length) return false;
-    const { $from, $to, empty } = selection;
+    const { $from, empty } = selection;
     if (blocks.length === 1 && blocks[0].type.name === "paragraph" && !normalized.includes("\n")) {
       const paragraph = blocks[0];
       const plain = isUnformattedParagraph(paragraph) && paragraph.textContent === normalized.trim();
-      const htmlMark = schema.marks.deditor_html;
-      const run = $from.nodeAfter;
-      if (plain && !empty && $from.sameParent($to) && run?.isText
-          && run.nodeSize >= selection.to - selection.from && run.marks.some(mark => mark.type === htmlMark)) {
-        const marks = $from.marksAcross($to) ?? Mark.none;
-        tr = tr.replaceSelectionWith(schema.text(normalized, marks), false);
+      if (plain && preservedMarks) {
+        tr = tr.replaceSelectionWith(schema.text(normalized, preservedMarks), false);
       } else if (plain) {
         tr = tr.replaceSelection(new Slice(Fragment.from(schema.text(normalized)), 0, 0));
       } else {

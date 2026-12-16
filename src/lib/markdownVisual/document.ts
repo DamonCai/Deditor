@@ -59,7 +59,7 @@ function sameSourceMarkup(a: ProseNode, b: ProseNode): boolean {
     ? a.type.create({ ...a.attrs, id: b.attrs.id }, a.content, a.marks).sameMarkup(b)
     : a.sameMarkup(b);
 }
-function sameSourceNode(a: ProseNode, b: ProseNode): boolean {
+export function sameSourceNode(a: ProseNode, b: ProseNode): boolean {
   if (a.eq(b)) return true;
   if (!sameSourceMarkup(a, b) || a.childCount !== b.childCount) return false;
   return a.isText ? a.text === b.text : children(a).every((n, i) => sameSourceNode(n, b.child(i)));
@@ -128,6 +128,15 @@ function patchTasks(raw: string, ast: SourceNode, before: ProseNode, after: Pros
 
 export interface MarkdownDocumentSnapshot { doc: ProseNode; ast: SourceNode[] }
 
+const blankGap = /^[ \t\r\n]*$/;
+const trailingEolCount = (text: string) => text.match(/(?:\r?\n){1,2}$/)?.[0].match(/\n/g)?.length ?? 0;
+const leadingEolCount = (text: string) => text.match(/^(?:\r?\n){1,2}/)?.[0].match(/\n/g)?.length ?? 0;
+const gapEolCount = (text: string) => text.match(/\n/g)?.length ?? 0;
+const isMaterialized = (node: SourceNode | undefined): node is SourceNode => !!node && range(node)[1] > range(node)[0];
+const emptyAnchor = (offset: number): SourceNode => ({ type: "paragraph", position: { start: { offset }, end: { offset } } });
+const keepSeparator = (before: string, after: string, eol: string) =>
+  gapEolCount(before) >= 2 ? before : gapEolCount(after) >= 2 ? after : eol + eol;
+
 /** Keeps original source ranges; only the transaction's changed blocks are serialized. */
 export class MarkdownDocument {
   source: string;
@@ -147,7 +156,8 @@ export class MarkdownDocument {
     this.ast = this.mdx && this.source ? [{ type: "deditorRaw", value: this.source, position: { start: { offset: 0 }, end: { offset: this.source.length } } }] : editingTree(this.source).children ?? [];
     if (this.ast.length > this.doc.childCount) throw new Error("Markdown source ranges do not match the editable document");
     // Crepe may append an empty paragraph for a terminal table/code/atom.
-    while (this.ast.length < this.doc.childCount) this.ast.push({ type: "paragraph", position: { start: { offset: this.source.length }, end: { offset: this.source.length } } });
+    const tail = this.ast.length ? range(this.ast.at(-1)!)[1] : 0;
+    while (this.ast.length < this.doc.childCount) this.ast.push(emptyAnchor(tail));
   }
   snapshot(): MarkdownDocumentSnapshot { return { doc: this.doc, ast: this.ast }; }
   /** Share the already indexed source with preserved blocks; never reparse it
@@ -188,7 +198,7 @@ export class MarkdownDocument {
     const multiline = /[\r\n]/.test(this.source.slice(from, end));
     const shift = (n: SourceNode): SourceNode => {
       if (!delta || range(n)[1] < end) return n;
-      if (range(n)[0] >= end) return offsetSourceTree(n, delta);
+      if (range(n)[0] > end || (length > 0 && range(n)[0] >= end)) return offsetSourceTree(n, delta);
       return { ...n, position: n.position ? {
         start: { offset: n.position.start.offset },
         end: { offset: (n.position.end.offset ?? 0) >= end ? (n.position.end.offset ?? 0) + delta : n.position.end.offset },
@@ -270,7 +280,7 @@ export class MarkdownDocument {
           if (parsed?.childCount === 1 && parsed.firstChild!.type === this.doc.child(index).type) {
             const blocks = children(this.doc); blocks[index] = parsed.firstChild!;
             this.source = source; this.doc = this.doc.type.create(this.doc.attrs, blocks, this.doc.marks);
-            this.ast = this.ast.map((node, at) => at === index ? offsetSourceTree(ast[0], start) : at > index ? offsetSourceTree(node, delta) : node);
+            this.ast = this.ast.map((node, at) => at === index ? offsetSourceTree(ast[0], start) : range(node)[0] >= stop ? offsetSourceTree(node, delta) : node);
             return this.doc;
           }
         }
@@ -289,15 +299,23 @@ export class MarkdownDocument {
     // A replace-all or multi-block format transaction can change distant blocks.
     // Reuse the disjoint projection so untouched blocks and their gaps stay exact.
     if (before.length === after.length && newEnd - first > 1) return this.applyBlockProjection(next);
-    const from = first < this.ast.length ? range(this.ast[first])[0] : this.source.length;
-    const to = oldEnd > first ? range(this.ast[oldEnd - 1])[1] : from;
     const eol = this.source.includes("\r\n") ? "\r\n" : "\n";
+    let prevIndex = -1;
+    for (let i = first - 1; i >= 0; i--) if (isMaterialized(this.ast[i])) { prevIndex = i; break; }
+    let nextIndex = -1;
+    for (let i = oldEnd; i < this.ast.length; i++) if (isMaterialized(this.ast[i])) { nextIndex = i; break; }
+    const prevEnd = prevIndex >= 0 ? range(this.ast[prevIndex])[1] : 0;
+    const nextStart = nextIndex >= 0 ? range(this.ast[nextIndex])[0] : this.source.length;
+    const oldMaterialized: number[] = [];
+    for (let i = first; i < oldEnd; i++) if (isMaterialized(this.ast[i])) oldMaterialized.push(i);
+    const oldFrom = oldMaterialized.length ? range(this.ast[oldMaterialized[0]])[0] : nextIndex >= 0 ? nextStart : prevIndex >= 0 ? prevEnd : 0;
+    const oldTo = oldMaterialized.length ? range(this.ast[oldMaterialized.at(-1)!])[1] : oldFrom;
     const changed = after.slice(first, newEnd);
     const definitions = this.ast.filter(node => ["definition", "footnoteDefinition"].includes(node.type)).map(node => this.source.slice(...range(node))).join("\n");
-    const serializeBlock = (block: ProseNode) => block.type.name === "deditor_raw" ? block.textContent : this.serialize(next.type.create(null, block)).replace(/\n$/, "").replace(/\r?\n/g, eol);
+    const serializeBlock = (block: ProseNode) => block.type.name === "deditor_raw" ? block.textContent.replace(/\r?\n/g, eol) : this.serialize(next.type.create(null, block)).replace(/\n$/, "").replace(/\r?\n/g, eol);
     let parts = changed.map(serializeBlock);
-    if (oldEnd - first === 1 && changed.length === 1 && changed[0].type.name !== "deditor_raw") {
-      const raw = this.source.slice(from, to);
+    if (oldEnd - first === 1 && changed.length === 1 && oldMaterialized.length === 1 && changed[0].type.name !== "deditor_raw") {
+      const raw = this.source.slice(oldFrom, oldTo);
       const patched = patchText(raw, this.ast[first], before[first], changed[0]) ?? patchTasks(raw, this.ast[first], before[first], changed[0]);
       if (patched !== null) {
         // A literal '*' or a newline must not turn into unintended Markdown
@@ -308,35 +326,113 @@ export class MarkdownDocument {
         if (this.serialize(reparsed) === expected) parts = [patched];
       }
     }
-    let replacement = parts.join(eol + eol), leading = "", trailing = "";
-    if (oldEnd === first && changed.length) {
-      if (from > 0 && (!this.source.slice(0, from).endsWith(eol + eol) || !replacement && from === this.source.length)) leading = eol + eol;
-      if (from < this.source.length) trailing = eol + eol;
+    const nonEmptyIndices = parts.flatMap((part, index) => part ? [index] : []);
+    const mapPrefix = (node: SourceNode, replaceFrom: number, insertedLength: number) =>
+      range(node)[1] <= replaceFrom ? node : emptyAnchor(replaceFrom + insertedLength);
+    const mapSuffix = (node: SourceNode, replaceFrom: number, replaceTo: number, insertedLength: number) => {
+      const delta = insertedLength - (replaceTo - replaceFrom);
+      return range(node)[0] >= replaceTo ? (delta ? offsetSourceTree(node, delta) : node) : emptyAnchor(replaceFrom + insertedLength);
+    };
+    if (!nonEmptyIndices.length) {
+      if (!oldMaterialized.length) {
+        const anchor = nextIndex >= 0 ? nextStart : prevIndex >= 0 ? prevEnd : 0;
+        this.ast = [...this.ast.slice(0, first), ...changed.map(() => emptyAnchor(anchor)), ...this.ast.slice(oldEnd)];
+        this.doc = next;
+        return this.source;
+      }
+      let replaceFrom = oldFrom, replaceTo = oldTo, replacement = "";
+      if (prevIndex >= 0 && nextIndex >= 0) {
+        const gapBefore = this.source.slice(prevEnd, oldFrom), gapAfter = this.source.slice(oldTo, nextStart);
+        if (blankGap.test(gapBefore) && blankGap.test(gapAfter)) {
+          replaceFrom = prevEnd; replaceTo = nextStart; replacement = keepSeparator(gapBefore, gapAfter, eol);
+        }
+      } else if (prevIndex < 0 && nextIndex >= 0) {
+        if (blankGap.test(this.source.slice(oldTo, nextStart))) replaceTo = nextStart;
+      } else if (prevIndex >= 0 && nextIndex < 0) {
+        if (blankGap.test(this.source.slice(prevEnd, oldFrom))) replaceFrom = prevEnd;
+      } else if (blankGap.test(this.source.slice(0, oldFrom)) && blankGap.test(this.source.slice(oldTo))) {
+        replaceFrom = 0; replaceTo = this.source.length;
+      }
+      const anchor = replaceFrom + replacement.length;
+      this.ast = [
+        ...this.ast.slice(0, first).map(node => mapPrefix(node, replaceFrom, replacement.length)),
+        ...changed.map(() => emptyAnchor(anchor)),
+        ...this.ast.slice(oldEnd).map(node => mapSuffix(node, replaceFrom, replaceTo, replacement.length)),
+      ];
+      this.source = this.source.slice(0, replaceFrom) + replacement + this.source.slice(replaceTo);
+      this.doc = next;
+      return this.source;
     }
-    replacement = leading + replacement + trailing;
-    const delta = replacement.length - (to - from);
-    let cursor = from + leading.length;
-    const spans = parts.map((part, index) => {
-      const ast = changed[index].type.name !== "deditor_raw"
+    const replaceFrom = oldFrom, replaceTo = oldTo;
+    const beforeText = this.source.slice(0, replaceFrom), afterText = this.source.slice(replaceTo);
+    let leading = "", trailing = "";
+    if (!oldMaterialized.length) {
+      if (prevIndex >= 0) leading = eol.repeat(Math.max(0, 2 - trailingEolCount(beforeText)));
+      if (nextIndex >= 0) trailing = eol.repeat(Math.max(0, 2 - leadingEolCount(afterText)));
+    } else {
+      if (prevIndex >= 0 && trailingEolCount(beforeText) < 2 && (nonEmptyIndices.length > 1 || changed[nonEmptyIndices[0]].type !== before[oldMaterialized[0]].type)) {
+        leading = eol.repeat(2 - trailingEolCount(beforeText));
+      }
+      if (nextIndex >= 0 && leadingEolCount(afterText) < 2 && (nonEmptyIndices.length > 1 || changed[nonEmptyIndices.at(-1)!].type !== before[oldMaterialized.at(-1)!].type)) {
+        trailing = eol.repeat(2 - leadingEolCount(afterText));
+      }
+    }
+    const body = nonEmptyIndices.map(index => parts[index]).join(eol + eol);
+    const replacement = leading + body + trailing;
+    const delta = replacement.length - (replaceTo - replaceFrom);
+    let cursor = replaceFrom + leading.length;
+    const spans: SourceNode[] = new Array(parts.length);
+    for (const index of nonEmptyIndices) {
+      const part = parts[index];
+      spans[index] = changed[index].type.name !== "deditor_raw"
         ? offsetSourceTree(editingBlock(part, definitions), cursor)
         : { type: "deditorRaw", position: { start: { offset: cursor }, end: { offset: cursor + part.length } } };
       cursor += part.length + eol.length * 2;
-      return ast;
-    });
-    this.ast = [...this.ast.slice(0, first), ...spans, ...this.ast.slice(oldEnd).map(node => offsetSourceTree(node, delta))];
-    this.source = this.source.slice(0, from) + replacement + this.source.slice(to);
+    }
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i]) continue;
+      const nextNonEmpty = nonEmptyIndices.find(index => index > i);
+      spans[i] = emptyAnchor(nextNonEmpty !== undefined
+        ? range(spans[nextNonEmpty])[0]
+        : nextIndex >= 0 ? nextStart + delta : range(spans[nonEmptyIndices.at(-1)!])[1]);
+    }
+    this.ast = [
+      ...this.ast.slice(0, first).map(node => mapPrefix(node, replaceFrom, replacement.length)),
+      ...spans,
+      ...this.ast.slice(oldEnd).map(node => mapSuffix(node, replaceFrom, replaceTo, replacement.length)),
+    ];
+    this.source = this.source.slice(0, replaceFrom) + replacement + this.source.slice(replaceTo);
     this.doc = next;
     return this.source;
   }
   /** Patch disjoint source blocks independently, including reordered footnote footers. */
   private applyBlockProjection(next: ProseNode): string {
     const before = children(this.doc), after = children(next), eol = this.source.includes("\r\n") ? "\r\n" : "\n";
-    type Edit = {from:number;to:number;insert:string};
+    type Edit = { from: number; to: number; insert: string };
+    type Assigned = { kind: "keep"; ast: SourceNode } | { kind: "edit"; ast: SourceNode; edit: Edit; relative: number } | { kind: "empty" };
     // ProseMirror may reuse one immutable node at multiple document positions.
     // Source ranges belong to occurrences, never to node identity.
-    const edits: Edit[] = [], assigned = new Map<number,{ast:SourceNode;edit?:Edit;relative?:number}>();
-    const definitions = this.ast.filter(node => node.type === "footnoteDefinition" || node.type === "definition").map(node=>this.source.slice(...range(node))).join("\n\n");
-    const serialize = (node:ProseNode) => node.type.name === "deditor_raw" ? node.textContent : this.serialize(next.type.create(null,node)).replace(/\n$/,"").replace(/\r?\n/g,eol);
+    const edits: Edit[] = [], assigned = new Map<number, Assigned>();
+    const definitions = this.ast.filter(node => node.type === "footnoteDefinition" || node.type === "definition").map(node => this.source.slice(...range(node))).join("\n\n");
+    const serialize = (node: ProseNode) => node.type.name === "deditor_raw" ? node.textContent.replace(/\r?\n/g, eol) : this.serialize(next.type.create(null, node)).replace(/\n$/, "").replace(/\r?\n/g, eol);
+    const localBlock = (node: ProseNode, raw: string): SourceNode => node.type.name !== "deditor_raw"
+      ? editingBlock(raw, definitions)
+      : { type: "deditorRaw", position: { start: { offset: 0 }, end: { offset: raw.length } } };
+    const serializeWithPatch = (oldIndex: number | undefined, node: ProseNode) => {
+      let raw = serialize(node);
+      const old = oldIndex === undefined ? undefined : before[oldIndex];
+      const ast = oldIndex === undefined ? undefined : this.ast[oldIndex];
+      if (ast && old && isMaterialized(ast) && node.type.name !== "deditor_raw") {
+        const [from, to] = range(ast);
+        const patch = patchText(this.source.slice(from, to), ast, old, node) ?? patchTasks(this.source.slice(from, to), ast, old, node);
+        if (patch !== null) {
+          const parsed = this.parse(patch + (definitions ? "\n\n" + definitions : ""));
+          const candidate = children(parsed).find(child => child.type === node.type && (node.type.name !== "footnote_definition" || child.attrs.identifier === node.attrs.identifier));
+          if (candidate && this.serialize(parsed.type.create(null, candidate)) === this.serialize(next.type.create(null, node))) raw = patch;
+        }
+      }
+      return raw;
+    };
     // The usual keystroke changes one block. Avoid building a complete projection
     // map for thousands of unaffected paragraphs/tables just because a footer exists.
     if (before.length === after.length) {
@@ -345,76 +441,177 @@ export class MarkdownDocument {
         if (changed >= 0) { multiple = true; break; }
         changed = index;
       }
-      if (!multiple && changed >= 0 && this.ast[changed]) {
+      if (!multiple && changed >= 0 && isMaterialized(this.ast[changed]) && before[changed].type === after[changed].type) {
         const ast = this.ast[changed], node = after[changed], [from, to] = range(ast);
-        let raw = serialize(node);
-        const patch = patchText(this.source.slice(from,to), ast, before[changed], node) ?? patchTasks(this.source.slice(from,to), ast, before[changed], node);
-        if (patch !== null) {
-          const parsed = this.parse(patch + (definitions ? "\n\n" + definitions : ""));
-          const candidate = children(parsed).find(child => child.type === node.type && (node.type.name !== "footnote_definition" || child.attrs.identifier === node.attrs.identifier));
-          if (candidate && this.serialize(parsed.type.create(null,candidate)) === this.serialize(next.type.create(null,node))) raw = patch;
+        const raw = serializeWithPatch(changed, node);
+        if (raw) {
+          const replacement = localBlock(node, raw);
+          const delta = raw.length - (to - from);
+          this.ast = this.ast.map((entry, index) => index === changed ? offsetSourceTree(replacement, from) : delta && range(entry)[0] >= to ? offsetSourceTree(entry, delta) : entry);
+          this.source = this.source.slice(0, from) + raw + this.source.slice(to);
+          this.doc = next; return this.source;
         }
-        const replacement = editingBlock(raw, definitions);
-        const delta = raw.length - (to - from);
-        this.ast = this.ast.map((entry, index) => index === changed ? offsetSourceTree(replacement, from) : delta && range(entry)[0] >= to ? offsetSourceTree(entry, delta) : entry);
-        this.source = this.source.slice(0,from) + raw + this.source.slice(to);
-        this.doc = next; return this.source;
       }
     }
-    const replace = (oldIndex:number|undefined, newIndex:number|undefined, insertion:number) => {
+    const deletedOld = new Set<number>();
+    const pendingInsertions = new Map<number, { newIndex: number; part: string; block: ProseNode }[]>();
+    const addPending = (at: number, newIndex: number, part: string, block: ProseNode) => {
+      const list = pendingInsertions.get(at);
+      if (list) list.push({ newIndex, part, block });
+      else pendingInsertions.set(at, [{ newIndex, part, block }]);
+    };
+    const replace = (oldIndex: number | undefined, newIndex: number | undefined, insertion: number) => {
       const node = newIndex === undefined ? undefined : after[newIndex];
       const old = oldIndex === undefined ? undefined : before[oldIndex], ast = oldIndex === undefined ? undefined : this.ast[oldIndex];
-      if(old && node && ast && sameSourceNode(old,node)){assigned.set(newIndex!,{ast});return;}
-      const [from,to] = ast ? range(ast) : [insertion,insertion];
-      let raw = node ? serialize(node) : "";
-      if(ast && old && node && node.type.name !== "deditor_raw") {
-        const patch = patchText(this.source.slice(from,to),ast,old,node) ?? patchTasks(this.source.slice(from,to),ast,old,node);
-        if(patch !== null) {
-          const parsed=this.parse(patch + (definitions ? "\n\n"+definitions : ""));
-          const candidate=children(parsed).find(child=>child.type===node.type && (node.type.name!=="footnote_definition" || child.attrs.identifier===node.attrs.identifier));
-          if(candidate && this.serialize(parsed.type.create(null,candidate))===this.serialize(next.type.create(null,node)))raw=patch;
-        }
+      if (old && node && ast && sameSourceNode(old, node)) {
+        assigned.set(newIndex!, isMaterialized(ast) ? { kind: "keep", ast } : { kind: "empty" });
+        return;
       }
-      const priorInsertion = edits.some(edit => edit.from === from && edit.to === from && edit.insert);
-      const leading = !ast && (priorInsertion || from>0 && !this.source.slice(0,from).endsWith(eol+eol)) ? eol+eol : "";
-      const trailing = !ast && from<this.source.length ? eol+eol : "";
-      const edit={from,to,insert:leading+raw+trailing};edits.push(edit);
-      if(node) {
-        const local=editingBlock(raw, definitions);
-        assigned.set(newIndex!,{ast:local,edit,relative:leading.length});
+      if (!node) {
+        if (oldIndex !== undefined && isMaterialized(ast)) deletedOld.add(oldIndex);
+        return;
       }
+      const raw = serializeWithPatch(oldIndex, node);
+      if (!raw) {
+        if (oldIndex !== undefined && isMaterialized(ast)) deletedOld.add(oldIndex);
+        assigned.set(newIndex!, { kind: "empty" });
+        return;
+      }
+      if (oldIndex !== undefined && isMaterialized(ast)) {
+        const [from, to] = range(ast);
+        const edit: Edit = { from, to, insert: raw };
+        edits.push(edit);
+        assigned.set(newIndex!, { kind: "edit", ast: localBlock(node, raw), edit, relative: 0 });
+        return;
+      }
+      addPending(ast ? range(ast)[0] : insertion, newIndex!, raw, node);
     };
-    const oldBody=before.flatMap((node,index)=>node.type.name === "footnote_definition"?[]:[index]);
-    const newBody=after.flatMap((node,index)=>node.type.name === "footnote_definition"?[]:[index]);
-    let first=0;while(first<oldBody.length && first<newBody.length && sameSourceNode(before[oldBody[first]],after[newBody[first]])) {replace(oldBody[first],newBody[first],0);first++;}
-    let oldEnd=oldBody.length,newEnd=newBody.length;
-    while(oldEnd>first && newEnd>first && sameSourceNode(before[oldBody[oldEnd-1]],after[newBody[newEnd-1]])) {replace(oldBody[oldEnd-1],newBody[newEnd-1],0);oldEnd--;newEnd--;}
-    if(oldEnd-first===newEnd-first) {
-      for(let i=first;i<oldEnd;i++)replace(oldBody[i],newBody[i],0);
+    const oldBody = before.flatMap((node, index) => node.type.name === "footnote_definition" ? [] : [index]);
+    const newBody = after.flatMap((node, index) => node.type.name === "footnote_definition" ? [] : [index]);
+    let first = 0; while (first < oldBody.length && first < newBody.length && sameSourceNode(before[oldBody[first]], after[newBody[first]])) { replace(oldBody[first], newBody[first], 0); first++; }
+    let oldEnd = oldBody.length, newEnd = newBody.length;
+    while (oldEnd > first && newEnd > first && sameSourceNode(before[oldBody[oldEnd - 1]], after[newBody[newEnd - 1]])) { replace(oldBody[oldEnd - 1], newBody[newEnd - 1], 0); oldEnd--; newEnd--; }
+    if (oldEnd - first === newEnd - first) {
+      for (let i = first; i < oldEnd; i++) replace(oldBody[i], newBody[i], 0);
     } else {
-      const at=first<oldBody.length ? range(this.ast[oldBody[first]])[0] : this.source.length;
-      const newNodes=newBody.slice(first,newEnd), raw=newNodes.map(index=>serialize(after[index])).join(eol+eol);
-      // Remove only body spans: definitions between them retain their exact original bytes.
-      for(let i=first;i<oldEnd;i++)replace(oldBody[i],undefined,0);
-      if(newNodes.length) {
-        const leading=raw&&at>0&&!this.source.slice(0,at).endsWith(eol+eol)?eol+eol:"";
-        // A full deletion can leave one empty paragraph. It needs a source
-        // anchor even though it contributes no bytes to the saved document.
-        const edit={from:at,to:at,insert:leading+raw+(raw&&at<this.source.length?eol+eol:"")};edits.push(edit);
-        let offset=leading.length;
-        newNodes.forEach(index=>{const part=serialize(after[index]);assigned.set(index,{ast:editingBlock(part,definitions),edit,relative:offset});offset+=part.length+2*eol.length;});
+      const changedOldMat = oldBody.slice(first, oldEnd).filter(index => isMaterialized(this.ast[index]));
+      const serialized = newBody.slice(first, newEnd).map(newIndex => ({ newIndex, block: after[newIndex], part: serialize(after[newIndex]) }));
+      const nonEmpty = serialized.filter(item => item.part);
+      for (const item of serialized) if (!item.part) assigned.set(item.newIndex, { kind: "empty" });
+      if (!nonEmpty.length) {
+        changedOldMat.forEach(index => deletedOld.add(index));
+      } else if (changedOldMat.length) {
+        const slot = changedOldMat[0], [from, to] = range(this.ast[slot]);
+        changedOldMat.slice(1).forEach(index => deletedOld.add(index));
+        const body = nonEmpty.map(item => item.part).join(eol + eol);
+        const edit: Edit = { from, to, insert: body };
+        edits.push(edit);
+        let offset = 0;
+        for (const item of nonEmpty) {
+          assigned.set(item.newIndex, { kind: "edit", ast: localBlock(item.block, item.part), edit, relative: offset });
+          offset += item.part.length + 2 * eol.length;
+        }
+      } else {
+        const nextBodyMat = oldBody.slice(first).find(index => isMaterialized(this.ast[index]));
+        let prevBodyMat: number | undefined;
+        for (let i = first - 1; i >= 0; i--) if (isMaterialized(this.ast[oldBody[i]])) { prevBodyMat = oldBody[i]; break; }
+        const at = nextBodyMat !== undefined ? range(this.ast[nextBodyMat])[0] : prevBodyMat !== undefined ? range(this.ast[prevBodyMat])[1] : 0;
+        for (const item of nonEmpty) addPending(at, item.newIndex, item.part, item.block);
       }
     }
-    const unused = before.flatMap((node,index)=>node.type.name === "footnote_definition"?[index]:[]);
-    for(const newIndex of after.flatMap((node,index)=>node.type.name === "footnote_definition"?[index]:[])) {
+    const unused = before.flatMap((node, index) => node.type.name === "footnote_definition" ? [index] : []);
+    for (const newIndex of after.flatMap((node, index) => node.type.name === "footnote_definition" ? [index] : [])) {
       const node = after[newIndex];
-      const index=unused.findIndex(index=>before[index].attrs.identifier===node.attrs.identifier);
-      replace(index<0?undefined:unused.splice(index,1)[0],newIndex,this.source.length);
+      const index = unused.findIndex(entry => before[entry].attrs.identifier === node.attrs.identifier);
+      replace(index < 0 ? undefined : unused.splice(index, 1)[0], newIndex, -1);
     }
-    unused.forEach(index=>replace(index,undefined,0));
+    unused.forEach(index => replace(index, undefined, 0));
+    const ordered = this.ast.map((ast, oldIndex) => {
+      const [start, end] = range(ast);
+      return { oldIndex, start, end, deleted: deletedOld.has(oldIndex) };
+    }).filter(entry => entry.end > entry.start).sort((a, b) => a.start - b.start);
+    const surviving = ordered.filter(entry => !entry.deleted);
+    if (pendingInsertions.has(-1)) {
+      const eofItems = pendingInsertions.get(-1)!;
+      pendingInsertions.delete(-1);
+      const eofAt = surviving.length ? surviving.at(-1)!.end : 0;
+      for (const item of eofItems) addPending(eofAt, item.newIndex, item.part, item.block);
+    }
+    type DeletedRun = Edit & { hasPrev: boolean; hasNext: boolean };
+    const deletedRuns: DeletedRun[] = [];
+    for (let i = 0; i < ordered.length; i++) {
+      if (!ordered[i].deleted) continue;
+      let j = i;
+      while (j + 1 < ordered.length && ordered[j + 1].deleted) j++;
+      const prev = i > 0 ? ordered[i - 1] : null, nextEntry = j + 1 < ordered.length ? ordered[j + 1] : null;
+      const runFrom = ordered[i].start, runTo = ordered[j].end;
+      let innerBlank = true;
+      for (let k = i; k < j; k++) if (!blankGap.test(this.source.slice(ordered[k].end, ordered[k + 1].start))) { innerBlank = false; break; }
+      if (!innerBlank) {
+        for (let k = i; k <= j; k++) deletedRuns.push({ from: ordered[k].start, to: ordered[k].end, insert: "", hasPrev: k > 0, hasNext: k + 1 < ordered.length });
+      } else if (prev && nextEntry) {
+        const gapBefore = this.source.slice(prev.end, runFrom), gapAfter = this.source.slice(runTo, nextEntry.start);
+        if (blankGap.test(gapBefore) && blankGap.test(gapAfter)) {
+          deletedRuns.push({ from: prev.end, to: nextEntry.start, insert: keepSeparator(gapBefore, gapAfter, eol), hasPrev: true, hasNext: true });
+        } else {
+          deletedRuns.push({ from: runFrom, to: runTo, insert: "", hasPrev: true, hasNext: true });
+        }
+      } else if (!prev && nextEntry) {
+        const gapAfter = this.source.slice(runTo, nextEntry.start);
+        deletedRuns.push({ from: runFrom, to: blankGap.test(gapAfter) ? nextEntry.start : runTo, insert: "", hasPrev: false, hasNext: true });
+      } else if (prev && !nextEntry) {
+        const gapBefore = this.source.slice(prev.end, runFrom);
+        deletedRuns.push({ from: blankGap.test(gapBefore) ? prev.end : runFrom, to: runTo, insert: "", hasPrev: true, hasNext: false });
+      } else {
+        const allBlank = blankGap.test(this.source.slice(0, runFrom)) && blankGap.test(this.source.slice(runTo));
+        deletedRuns.push({ from: allBlank ? 0 : runFrom, to: allBlank ? this.source.length : runTo, insert: "", hasPrev: false, hasNext: false });
+      }
+      i = j;
+    }
+    const absorbed = new Map<DeletedRun, { newIndex: number; part: string; block: ProseNode }[]>();
+    const standaloneInsertions: [number, { newIndex: number; part: string; block: ProseNode }[]][] = [];
+    for (const [at, items] of [...pendingInsertions.entries()].sort((a, b) => a[0] - b[0])) {
+      const host = deletedRuns.find(run => at > run.from && at < run.to || at === run.from && !run.hasPrev || at === run.to && !run.hasNext);
+      if (host) {
+        const list = absorbed.get(host);
+        if (list) list.push(...items);
+        else absorbed.set(host, [...items]);
+      } else standaloneInsertions.push([at, items]);
+    }
+    for (const [run, items] of absorbed) {
+      const leading = run.hasPrev ? eol.repeat(Math.max(0, 2 - trailingEolCount(this.source.slice(0, run.from)))) : "";
+      const trailing = run.hasNext ? eol.repeat(Math.max(0, 2 - leadingEolCount(this.source.slice(run.to)))) : "";
+      run.insert = leading + items.map(item => item.part).join(eol + eol) + trailing;
+      let offset = leading.length;
+      for (const item of items) {
+        assigned.set(item.newIndex, { kind: "edit", ast: localBlock(item.block, item.part), edit: run, relative: offset });
+        offset += item.part.length + 2 * eol.length;
+      }
+    }
+    let insertedBefore = false;
+    for (let idx = 0; idx < standaloneInsertions.length; idx++) {
+      const [at, items] = standaloneInsertions[idx];
+      const hasPrev = insertedBefore || surviving.some(entry => entry.end <= at) || [...absorbed.keys()].some(run => run.to <= at);
+      const hasNext = idx + 1 < standaloneInsertions.length || surviving.some(entry => entry.start >= at) || [...absorbed.keys()].some(run => run.from >= at);
+      const prevRun = deletedRuns.find(run => run.to === at);
+      const nextRun = deletedRuns.find(run => run.from === at);
+      const prevEols = prevRun ? trailingEolCount(prevRun.insert) : trailingEolCount(this.source.slice(0, at));
+      const nextEols = nextRun ? leadingEolCount(nextRun.insert) : leadingEolCount(this.source.slice(at));
+      const leading = hasPrev ? eol.repeat(Math.max(0, 2 - prevEols)) : "";
+      const trailing = hasNext ? eol.repeat(Math.max(0, 2 - nextEols)) : "";
+      const edit: Edit = { from: at, to: at, insert: leading + items.map(item => item.part).join(eol + eol) + trailing };
+      edits.push(edit);
+      insertedBefore = true;
+      let offset = leading.length;
+      for (const item of items) {
+        assigned.set(item.newIndex, { kind: "edit", ast: localBlock(item.block, item.part), edit, relative: offset });
+        offset += item.part.length + 2 * eol.length;
+      }
+    }
+    edits.push(...deletedRuns);
     // Stable tie ordering puts an insertion before a deletion at the same source boundary.
-    edits.sort((a,b)=>a.from-b.from || a.to-b.to);
-    const shift = (position:number, own?:Edit) => {
+    edits.sort((a, b) => a.from - b.from || a.to - b.to);
+    const shift = (position: number, own?: Edit) => {
       const ownIndex = own ? edits.indexOf(own) : edits.length;
       return edits.reduce((delta, edit, index) => {
         if (edit === own || edit.to > position) return delta;
@@ -422,11 +619,22 @@ export class MarkdownDocument {
         return delta + edit.insert.length - (edit.to - edit.from);
       }, 0);
     };
-    this.ast=after.map((_node,index)=>{
-      const entry=assigned.get(index);if(!entry)throw new Error("Missing Markdown footer source mapping");
-      if(entry.edit)return offsetSourceTree(entry.ast,entry.edit.from+shift(entry.edit.from,entry.edit)+(entry.relative??0));
-      return offsetSourceTree(entry.ast,shift(range(entry.ast)[0]));
+    const finalAst: (SourceNode | undefined)[] = after.map((_node, index) => {
+      const entry = assigned.get(index); if (!entry) throw new Error("Missing Markdown footer source mapping");
+      if (entry.kind === "empty") return undefined;
+      if (entry.kind === "edit") return offsetSourceTree(entry.ast, entry.edit.from + shift(entry.edit.from, entry.edit) + entry.relative);
+      return offsetSourceTree(entry.ast, shift(range(entry.ast)[0]));
     });
+    for (let i = 0; i < newBody.length; i++) {
+      const docIndex = newBody[i];
+      if (finalAst[docIndex]) continue;
+      let nextPos: number | undefined;
+      for (let j = i + 1; j < newBody.length; j++) if (finalAst[newBody[j]]) { nextPos = range(finalAst[newBody[j]]!)[0]; break; }
+      let prevPos: number | undefined;
+      if (nextPos === undefined) for (let j = i - 1; j >= 0; j--) if (finalAst[newBody[j]]) { prevPos = range(finalAst[newBody[j]]!)[1]; break; }
+      finalAst[docIndex] = emptyAnchor(nextPos ?? prevPos ?? 0);
+    }
+    this.ast = finalAst.map(node => node ?? emptyAnchor(0));
     if (edits.every((edit, index) => index === 0 || edits[index - 1].to <= edit.from)) {
       // Build disjoint edits in one pass instead of repeatedly slicing a
       // shrinking document when deleting hundreds of blocks with footnotes.
@@ -441,7 +649,7 @@ export class MarkdownDocument {
     } else {
       for (const edit of [...edits].reverse()) this.source = this.source.slice(0, edit.from) + edit.insert + this.source.slice(edit.to);
     }
-    this.doc=next;return this.source;
+    this.doc = next; return this.source;
   }
   private textRanges(node: ProseNode, index: number, start: number) {
     const ast = this.ast[index];
@@ -509,10 +717,11 @@ export class MarkdownDocument {
       let run = 0, inner = 0;
       for (const leaf of leaves) {
         const text = value(leaf), [from, to] = range(leaf), raw = this.source.slice(from, to);
-        const at = raw === text ? 0 : leaf.type === "text" ? -1 : raw.indexOf(text);
+        const bodyStart = (leaf.type === "code" || leaf.type === "math") && /^(?:`{3,}|~{3,}|\$\$)/.test(raw) ? raw.indexOf("\n") + 1 : 0;
+        const at = raw === text ? 0 : leaf.type === "text" ? -1 : raw.indexOf(text, bodyStart);
         const leafRanges: typeof ranges = [];
         let valid = true;
-        for (let i = 0, rawAt = at < 0 ? 0 : at; i < text.length; i++) {
+        for (let i = 0, rawAt = at < 0 ? bodyStart : at; i < text.length; i++) {
           while (run < prose.length && inner >= prose[run].text.length) { inner -= prose[run].text.length; run++; }
           if (!prose[run]) break;
           const pos = prose[run].pos + inner++;

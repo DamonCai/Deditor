@@ -108,7 +108,13 @@ export class PreviewScrollIndex {
       const line = Number(el.dataset.line);
       if (!Number.isFinite(line)) continue;
       lines.push(line);
-      tops.push(el.offsetTop);
+      let top = el.offsetTop;
+      let parent = el.offsetParent as HTMLElement | null;
+      while (parent && parent !== root && root.contains(parent)) {
+        top += parent.offsetTop;
+        parent = parent.offsetParent as HTMLElement | null;
+      }
+      tops.push(top);
     }
     // Observe individual block sizes too: equal total height can conceal a
     // redistribution between blocks (for example an asynchronously loaded image).

@@ -1,4 +1,6 @@
 import { $nodeSchema } from "@milkdown/kit/utils";
+import { activeEditorElement } from "../editorFrame";
+import { isDomElement } from "./dom";
 import { TextSelection, Selection, type Transaction } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { sourceTree, type MarkdownDocument, type SourceNode } from "./document";
@@ -135,7 +137,12 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
         if (pairCommit) { pairCommit = false; close(); return; }
         const current = find();
         if (!current) { active = null; return; }
-        if (!view.editable || !view.hasFocus()) { close(); return; }
+        if (!view.editable) { close(); return; }
+        if (!view.hasFocus()) {
+          const focused = activeEditorElement();
+          if (isDomElement(focused) && focused.closest(".md-editor-menu, .md-table-menu")) return;
+          close(); return;
+        }
         if (selection.from < current.pos + 1 || selection.to > current.pos + current.node.nodeSize - 1) close(document.sourceOffset(selection.head), document.sourceOffset(selection.anchor));
         return;
       }
@@ -221,8 +228,11 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
   };
   const paste = (event: ClipboardEvent) => {
     if (!active || !view.editable || view.composing) return;
-    const text = event.clipboardData?.getData("text/plain");
-    if (text == null || text === "" && event.clipboardData?.getData("text/html")) { close(); return; }
+    const data = event.clipboardData;
+    const text = data?.getData("text/plain");
+    const hasHtml = !!data?.getData("text/html");
+    const hasImage = !!(data && [...(data.items ?? [])].some(item => item.type.startsWith("image/")));
+    if (text == null || (text === "" && (hasHtml || hasImage))) { close(); return; }
     event.preventDefault(); event.stopPropagation();
     view.dispatch(view.state.tr.insertText(text));
     if (/[\r\n]/.test(text)) close();
@@ -235,6 +245,7 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
   view.dom.addEventListener("focusout", blur);
   view.dom.addEventListener("click", click);
   view.dom.addEventListener("compositionend", update);
+  view.dom.addEventListener("deditor-contextmenu-close", update);
   return {
     get active() { return !!active; },
     update, close, reset() { active = null; suppressAt = -1; enteringAfterInput = false; pairCommit = false; stale = false; },
@@ -288,6 +299,7 @@ export function installInlineSource(view: EditorView, document: MarkdownDocument
       view.dom.removeEventListener("focusout", blur);
       view.dom.removeEventListener("click", click);
       view.dom.removeEventListener("compositionend", update);
+      view.dom.removeEventListener("deditor-contextmenu-close", update);
     },
   };
 }

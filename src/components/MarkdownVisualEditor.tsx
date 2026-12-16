@@ -17,11 +17,11 @@ import { imageClipboard } from "../lib/markdownVisual/imageClipboard";
 import { markdownQuickInsert } from "../lib/markdownVisual/quickInsert";
 import { markdownListKeys } from "../lib/markdownVisual/listKeys";
 import { indentedTasks, taskIndentDecorations } from "../lib/markdownVisual/taskIndent";
-import { faithfulParagraph } from "../lib/markdownVisual/paragraph";
+import { cleanOrphanSoftBreaks, faithfulParagraph } from "../lib/markdownVisual/paragraph";
 import { $view } from "@milkdown/kit/utils";
 import { codeBlockView } from "@milkdown/kit/component/code-block";
 import { footnoteOrder } from "../lib/markdownVisual/footnoteOrder";
-import { mathView } from "../lib/markdownVisual/mathView";
+import { configureInlineLatexTooltip, mathView } from "../lib/markdownVisual/mathView";
 import { loadKatex } from "../lib/markdown";
 import { markdownInputAssist } from "../lib/markdownVisual/inputAssist";
 import { decodeAnchor, openMarkdownFileLink } from "../lib/markdownLinks";
@@ -76,16 +76,16 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import SearchPanel from "./SearchPanel";
 import { useEditorPaneId, paneViewKey, useEditorStore, useTabContent, useTabFilePath } from "../store/editor";
 import { useT, tStatic } from "../lib/i18n";
-import { MarkdownDocument, reuseStartupSourceTrees, seedStartupSourceTree } from "../lib/markdownVisual/document";
+import { MarkdownDocument, reuseStartupSourceTrees, sameSourceNode, seedStartupSourceTree, sourceTree, type SourceNode } from "../lib/markdownVisual/document";
 import { prepareSourceSyntax } from "../lib/markdownVisual/sourceParser";
-import { cjkEmphasis, currencyMath, frontmatter, rawRemark, rawSchema } from "../lib/markdownVisual/raw";
+import { cjkEmphasis, currencyMath, faithfulCodeBlock, frontmatter, rawRemark, rawSchema } from "../lib/markdownVisual/raw";
 import { rawView } from "../lib/markdownVisual/rawView";
 import { visualCommands } from "../lib/markdownVisual/commands";
 import { markdownSession, markdownViewState, type MarkdownSession } from "../lib/markdownSession";
 import { markdownHistory } from "../lib/markdownHistory";
 import { setVisualEditor, getVisualEditor } from "../lib/markdownVisualBridge";
 import { registerDocumentFlush } from "../lib/documentFlush";
-import { dirname, isLocalRef } from "../lib/pathUtil";
+import { dirname, isAbsolutePath, isLocalRef } from "../lib/pathUtil";
 import { saveImage } from "../lib/fileio";
 import { logError } from "../lib/logger";
 import { showError } from "../lib/feedback";
@@ -94,7 +94,7 @@ import { normalizeMarkdownFences } from "../lib/markdownFence";
 import "@milkdown/crepe/theme/common/style.css";
 import "./markdown-visual.css";
 
-interface Runtime { session: MarkdownSession; position: ReturnType<typeof markdownViewState>; crepe: CrepeBuilder; view: EditorView; document: MarkdownDocument; sync: (source: string) => void; flush: () => void; closeInline: () => void; outline: () => void; publish: () => void; restoreCursor: () => void }
+interface Runtime { session: MarkdownSession; position: ReturnType<typeof markdownViewState>; crepe: CrepeBuilder; view: EditorView; document: MarkdownDocument; sync: (source: string) => void; flush: () => void; closeInline: () => void; outline: () => void; publish: () => void; restoreCursor: (freshScroll?: boolean, scrollToSource?: boolean) => void }
 export default function MarkdownVisualEditor({ tabId, readonly = false, active: visible = true, focused = true, theme }: { tabId: string; readonly?: boolean; active?: boolean; focused?: boolean; theme: "light" | "dark" }) {
   const t = useT();
   const paneId = useEditorPaneId();
@@ -106,10 +106,11 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
   const fontSize = useEditorStore(s => s.tabs.find(tab => tab.id === tabId)?.zoomFontSize ?? s.editorFontSize);
   const root = useRef<HTMLDivElement>(null), scroller = useRef<HTMLDivElement>(null), searchInput = useRef<HTMLInputElement>(null), replaceInput = useRef<HTMLInputElement>(null);
   const searchFocus = useRef(false);
-  const runtime = useRef<Runtime | null>(null), readonlyRef = useRef(readonly), sourceRef = useRef(source), activeRef = useRef(active);
+  const runtime = useRef<Runtime | null>(null), readonlyRef = useRef(readonly), sourceRef = useRef(source), activeRef = useRef(active), visibleRef = useRef(visible);
   const themeRef = useRef(theme);
   themeRef.current = theme;
-  readonlyRef.current = readonly; sourceRef.current = source; activeRef.current = active;
+  readonlyRef.current = readonly; sourceRef.current = source; activeRef.current = active; visibleRef.current = visible;
+  const lastVisualSourceCursor = useRef<number | null>(null);
   const imageRoot = documentImageRoot(source, filePath);
   const [error, setError] = useState("");
   const [loadAttempt, setLoadAttempt] = useState(0);
@@ -171,15 +172,16 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
     const mdx = /\.mdx$/i.test(filePath ?? "");
     const upload = async (file: File) => {
       if (isWindowCloseCommitted()) return '';
+      const folder = documentImageDirectory(sourceRef.current, filePath, useEditorStore.getState().markdownSettings.imageDirectory);
       const base = filePath ? dirname(filePath) : useEditorStore.getState().workspaces[0];
-      if (!base) { const message = tStatic("editor.pasteImageNoTarget"); void showError(message); throw new Error(message); }
+      if (!base && !isAbsolutePath(folder)) { const message = tStatic("editor.pasteImageNoTarget"); void showError(message); throw new Error(message); }
       const ext = ({ "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" } as Record<string, string>)[file.type] ?? "png";
       const name = `image-${crypto.randomUUID()}.${ext}`;
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (isWindowCloseCommitted()) return "";
       let binary = "";
       for (let i = 0; i < bytes.length; i += 8192) binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-      try { const folder = documentImageDirectory(sourceRef.current, filePath, useEditorStore.getState().markdownSettings.imageDirectory); await saveImage(base, name, btoa(binary), folder); if (isWindowCloseCommitted()) return ""; return markdownImageReference(folder, name); }
+      try { await saveImage(base ?? "", name, btoa(binary), folder); if (isWindowCloseCommitted()) return ""; return markdownImageReference(folder, name); }
       catch (err) { if (isWindowCloseCommitted()) return ""; logError("Markdown image upload failed", err); void showError(String(err)); throw err; }
     };
     const clipboardImages = imageClipboard(upload, () => activeRef.current && !readonlyRef.current && !cancelled && !isWindowCloseCommitted(), () => session.breakGroup());
@@ -208,8 +210,8 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         inlineUploadButton: t("md.uploadImage"), blockUploadButton: t("md.uploadImage"), blockConfirmButton: t("common.confirm"),
         inlineUploadPlaceholderText: t("md.imageUrlLabel"), blockUploadPlaceholderText: t("md.imageUrlLabel"), blockCaptionPlaceholderText: t("md.imageTitleLabel") })
       .addFeature(latex);
-    crepe.editor.use(currencyMath);
-    crepe.editor.use(faithfulTableSelection).use(cleanPastedHtml).use(markdownContextMenu(tabId, () => !cancelled && activeRef.current)).use(clipboardImages.plugin).use(shorthandRemark).use(highlightRemark).use(cjkEmphasis).use(shorthandMarks.flat()).use(emojiSchema).use(shorthandInputRules).config(configureShorthand).use(editableBlockquote).use(footnoteReference).use(footnoteDefinition).use(footnoteUpdates).use(footnoteOrder).use(inlineSourceSchema).use(absoluteHeadingInputRule).use(activeBlockHint).use(sharedHeadingIds).use(faithfulParagraph).use(shadedHeading).use(faithfulLink).use(faithfulInlineHtml).use(faithfulImage).use(faithfulInlineImage).use(extendedTableCells.flat()).config(configureTableEditing).use(inlineSchemas.flat()).config(configureInlineSerialization).use(frontmatter).use(rawRemark(mdx)).use(rawSchema);
+    crepe.editor.use(currencyMath).config(configureInlineLatexTooltip);
+    crepe.editor.use(faithfulCodeBlock).use(faithfulTableSelection).use(cleanPastedHtml).use(markdownContextMenu(tabId, () => !cancelled && activeRef.current)).use(clipboardImages.plugin).use(shorthandRemark).use(highlightRemark).use(cjkEmphasis).use(shorthandMarks.flat()).use(emojiSchema).use(shorthandInputRules).config(configureShorthand).use(editableBlockquote).use(footnoteReference).use(footnoteDefinition).use(footnoteUpdates).use(footnoteOrder).use(inlineSourceSchema).use(absoluteHeadingInputRule).use(activeBlockHint).use(sharedHeadingIds).use(faithfulParagraph).use(shadedHeading).use(faithfulLink).use(faithfulInlineHtml).use(faithfulImage).use(faithfulInlineImage).use(extendedTableCells.flat()).config(configureTableEditing).use(inlineSchemas.flat()).config(configureInlineSerialization).use(frontmatter).use(rawRemark(mdx)).use(rawSchema);
     crepe.editor.config(ctx => ctx.update(editorViewOptionsCtx, prev => ({ ...prev, attributes: ({ selection }) => ({
       // A document-wide :has() under ::selection makes WebKit rescan the
       // retained editors while it resolves native caret styles on tab changes.
@@ -235,7 +237,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         return true;
       } },
     })));
-    crepe.editor.use(indentedTasks).use(taskIndentDecorations).use(nativeMarkdownCursor).use(markdownSearchHighlights).use(markdownInputAssist).use(markdownSpelling(tabId)).use(markdownQuickInsert).use(markdownListKeys).use(markdownCrossBlockInput);
+    crepe.editor.use(indentedTasks).use(taskIndentDecorations).use(nativeMarkdownCursor).use(markdownSearchHighlights).use(markdownInputAssist).use(markdownSpelling(tabId)).use(markdownQuickInsert).use(markdownListKeys).use(markdownCrossBlockInput).use(cleanOrphanSoftBreaks);
     if (preparedSource) crepe.editor.use(initialSourceTree(initialSource, preparedSource));
     crepe.editor.use(viewport.plugin);
     // A rendered ProseMirror may exist before asynchronous startup has installed
@@ -293,6 +295,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
             view.dom.dispatchEvent(new Event("deditor-restore-focus"));
             view.focus();
           };
+          bridge.syncHistory = () => sync(document.source);
           const fresh = () => { inlineEditing?.close(); return visualCommands(view, tabId, parseSource, () => session.breakGroup()); };
           bridge.wrap = (...args) => fresh().wrap(...args);
           bridge.prefix = (...args) => fresh().prefix(...args);
@@ -336,17 +339,45 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
           };
           setVisualEditor(bridge);
           position.sourceCursor = document.sourceOffset(view.state.selection.head);
+          lastVisualSourceCursor.current = position.sourceCursor;
           const store = useEditorStore.getState();
           store.setTabPosition(paneViewKey(tabId, paneId), { cursor: position.sourceCursor, scrollTopLine: store.tabPositions[paneViewKey(tabId, paneId)]?.scrollTopLine ?? 1 });
-          useEditorStore.getState().setActiveSelectionLength(view.state.selection.to - view.state.selection.from);
+          const sel = view.state.selection;
+          const selLen = sel.empty ? 0 : sel.$from.sameParent(sel.$to) && sel.$from.parent.isTextblock ? sel.to - sel.from : view.state.doc.textBetween(sel.from, sel.to, "\n").length;
+          useEditorStore.getState().setActiveSelectionLength(selLen);
         };
         const headingKeys = new WeakMap<object, number>();
+        const rawOutlineCache = new WeakMap<object, { level: number; text: string }[]>();
         let nextHeadingKey = 0;
+        const plainSourceText = (n: SourceNode): string =>
+          ["text", "inlineCode"].includes(n.type) ? n.value ?? (n as SourceNode & { alt?: string }).alt ?? "" : n.children?.map(plainSourceText).join("") ?? "";
         const outline = () => {
           if (!activeRef.current) return;
           const result: { pos: number; level: number; text: string; key: string }[] = [];
           const occurrences = new Map<number, number>();
           view.state.doc.descendants((node, pos) => {
+            if (node.type.name === "deditor_raw") {
+              let rawItems = rawOutlineCache.get(node);
+              if (!rawItems) {
+                rawItems = [];
+                const walk = (n: SourceNode & { depth?: number }) => {
+                  if (n.type === "heading") rawItems!.push({ level: n.depth ?? 1, text: plainSourceText(n) });
+                  n.children?.forEach(walk);
+                };
+                if (/^\s*#{1,6}\s/m.test(node.textContent)) walk(sourceTree(node.textContent));
+                rawOutlineCache.set(node, rawItems);
+              }
+              if (rawItems.length) {
+                let identity = headingKeys.get(node);
+                if (identity === undefined) { identity = nextHeadingKey++; headingKeys.set(node, identity); }
+                for (let idx = 0; idx < rawItems.length; idx++) {
+                  const occurrence = occurrences.get(identity) ?? 0;
+                  occurrences.set(identity, occurrence + 1);
+                  result.push({ pos: pos + 1, level: rawItems[idx].level, text: rawItems[idx].text, key: `${identity}:${occurrence}` });
+                }
+              }
+              return false;
+            }
             if (node.type.name !== "heading") return;
             let identity = headingKeys.get(node);
             if (identity === undefined) { identity = nextHeadingKey++; headingKeys.set(node, identity); }
@@ -357,10 +388,22 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
             result.push({ pos: pos + 1, level: node.attrs.level, text: outlineHeadingText(node), key: `${identity}:${occurrence}` });
             return false;
           });
+          if (clickedHeading.current && !result.some(item => item.pos === clickedHeading.current!.pos)) {
+            clickedHeading.current = null;
+          }
           headingPositions.current = result;
           setHeadings(previous => previous.length === result.length && previous.every((item, i) => item.key === result[i].key && item.pos === result[i].pos && item.level === result[i].level && item.text === result[i].text) ? previous : result);
         };
+        let flushingInputs = false;
         const flush = () => {
+          if (!flushingInputs) {
+            flushingInputs = true;
+            try {
+              view.dom.dispatchEvent(new Event("deditor-flush-inputs"));
+            } finally {
+              flushingInputs = false;
+            }
+          }
           const content = document.apply(view.state.doc);
           const live = useEditorStore.getState().tabs.find(tab => tab.id === tabId);
           if (live && live.content !== content) useEditorStore.getState().setContent(content, tabId, "visual");
@@ -384,14 +427,26 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
             const result = view.state.applyTransaction(tr);
             view.updateState(result.state);
             const projected = tr.getMeta(inlineProjection);
-            if (!activeRef.current) return;
+            const docMutated = result.transactions.some(transaction => transaction.docChanged);
+            if (!activeRef.current) {
+              // Blur/inert during deactivation can commit an active IME composition
+              // or embedded input (code language, image width/alt) before layout
+              // cleanup clears wasActive. Flush it so Visual and Source stay in sync.
+              if (wasActive.current && docMutated && !projected) flush();
+              return;
+            }
             if (inlineEditing?.apply(tr)) {
               if (!projected) flush();
-            } else if (result.transactions.some(transaction => transaction.docChanged)) flush();
-            if (result.transactions.some(transaction => transaction.docChanged)) { outline(); view.dom.dispatchEvent(new Event("deditor-document-change")); }
+            } else if (docMutated) flush();
+            if (docMutated) { outline(); view.dom.dispatchEvent(new Event("deditor-document-change")); }
             position.visualSelection = { anchor: view.state.selection.anchor, head: view.state.selection.head };
+            if (changed) {
+              if (session.version !== version) session.recordVisual(before, inlineEditing?.active ? null : historyState());
+              else if (before && !inlineEditing?.active && !sameSourceNode(before.document.doc, view.state.doc)) {
+                session.recordVisualOnly(before, historyState());
+              }
+            }
             publish();
-            if (changed && session.version !== version) session.recordVisual(before, inlineEditing?.active ? null : historyState());
             inlineEditing?.update();
             if (operation) session.breakGroup();
             if (!projected && (tr.docChanged || tr.selectionSet)) typewriter.update();
@@ -402,7 +457,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         cleanupLinkSelection = installLinkSelection(ctx, view, () => session.breakGroup(), () => !cancelled && activeRef.current);
         cleanupPlainPaste = installPlainClipboardShortcuts(view, () => !cancelled && activeRef.current, parseSource);
         const sync = (content: string) => {
-          if (document.source === content) return;
+          if (document.source === content && !(activeRef.current && session.hasHistoryVisual)) return;
           if (view.composing || composition.composing) return;
           const hadFocus = view.dom.contains(view.dom.ownerDocument.activeElement);
           inlineEditing?.reset();
@@ -440,12 +495,23 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
             if (!storedMarks.length || retained.length) tr.setStoredMarks(retained);
           }
           view.updateState(view.state.apply(tr.setMeta("addToHistory", false)));
-          position.sourceCursor = document.sourceOffset(view.state.selection.head);
+          if (activeRef.current) position.sourceCursor = document.sourceOffset(view.state.selection.head);
           position.visualSelection = { anchor: view.state.selection.anchor, head: view.state.selection.head };
           outline(); publish();
-          // Undo can remove the focused CodeMirror node view. Restore the DOM
-          // selection as well as the model selection before the next keystroke.
-          if (history && hadFocus && !view.dom.contains(view.dom.ownerDocument.activeElement)) view.focus();
+          // Undo can remove or leave a focused embedded CodeMirror node view.
+          // Synchronize DOM focus and embedded caret with the restored selection.
+          if (history && hadFocus) {
+            const activeEl = view.dom.ownerDocument.activeElement;
+            const inEmbedded = !!(activeEl && activeEl !== view.dom && view.dom.contains(activeEl) && activeEl.closest(".cm-editor"));
+            const headParent = view.state.selection.$head.parent;
+            const targetInEmbedded = headParent.type.name === "code_block" || headParent.type.name === "deditor_raw";
+            if (!view.dom.contains(activeEl) || (inEmbedded && !targetInEmbedded)) {
+              view.focus();
+            } else if (inEmbedded && targetInEmbedded) {
+              const targetDom = view.nodeDOM(view.state.selection.$head.before());
+              if (!targetDom || !targetDom.contains(activeEl)) view.focus();
+            }
+          }
           view.dom.dispatchEvent(new Event("deditor-document-change"));
         };
         const beginEnter = () => {
@@ -469,7 +535,7 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
           if (type?.startsWith("delete") && event.target === view.dom && !view.state.selection.empty
             && !readonlyRef.current && !view.composing && !composition.composing && !(event as InputEvent).isComposing) selectionDeleteOperation = true;
           if (["insertParagraph", "insertLineBreak"].includes(type) && !(event as InputEvent).isComposing && !enterOperation) beginEnter();
-          if (type === "historyUndo" || type === "historyRedo") {
+          if ((type === "historyUndo" || type === "historyRedo") && (!(event.target as Element | null)?.closest?.("input, textarea, select") || (event.target as Element | null)?.closest?.(".cm-editor"))) {
             event.preventDefault(); event.stopPropagation();
             if (!readonlyRef.current) markdownHistory(type === "historyRedo", tabId);
           }
@@ -486,22 +552,45 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         view.dom.addEventListener("keydown", enterKey, true);
         const cleanupEnd = installDocumentEnd(view, scroller.current!);
         cleanupInput = () => { cleanupEnd(); composition.destroy(); view.dom.removeEventListener("beforeinput", beforeInput, true); view.dom.removeEventListener("keydown", enterKey, true); };
-        const restoreCursor = (freshScroll = false) => {
+        const restoreCursor = (freshScroll = false, scrollToSource = false) => {
           const anchor = position.visualAnchor;
+          if (freshScroll && position.sourceCursor === null && position.visualSelection.head <= 1 && position.visualScroll === 0 && !anchor) {
+            const saved = useEditorStore.getState().tabPositions[paneViewKey(tabId, paneId)];
+            if (saved && saved.cursor > 0) {
+              position.sourceCursor = saved.cursor;
+              scrollToSource = true;
+            }
+          }
           const cursorPosition = Math.min(view.state.doc.content.size, position.sourceCursor === null ? position.visualSelection.head : document.positionAtSource(position.sourceCursor));
-          view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(cursorPosition))));
+          const sel = Selection.near(view.state.doc.resolve(cursorPosition));
+          view.dispatch(view.state.tr.setSelection(sel));
           // A newly mounted scroller already starts at zero. Setting it
           // anyway forces a synchronous layout of the entire document.
-          if (scroller.current && (!freshScroll || position.visualScroll !== 0)) {
-            scroller.current.scrollTop = position.visualScroll;
-            if (freshScroll && anchor?.source === document.source) {
-              restoreViewportAnchor(view, scroller.current, anchor, pos => viewport.materialize(view, pos));
-              position.visualScroll = scroller.current.scrollTop;
+          if (scroller.current) {
+            const shouldScrollToCaret = (scrollToSource && position.sourceCursor !== null) || (freshScroll && position.sourceCursor !== null && position.sourceCursor > 0 && position.visualScroll === 0 && !anchor);
+            if (shouldScrollToCaret) {
+              const reveal = () => {
+                if (cancelled || !activeRef.current || !scroller.current || view.isDestroyed || !view.state.selection.eq(sel) || sel.from > view.state.doc.content.size) return;
+                viewport.materialize(view, sel.head);
+                scrollSearchMatch(view, scroller.current, { from: sel.from, to: sel.to }, false);
+                position.visualScroll = scroller.current.scrollTop;
+              };
+              reveal();
+              requestAnimationFrame(reveal);
+            } else if (!freshScroll || position.visualScroll !== 0) {
+              scroller.current.scrollTop = position.visualScroll;
+              if (freshScroll && anchor?.source === document.source) {
+                restoreViewportAnchor(view, scroller.current, anchor, pos => viewport.materialize(view, pos));
+                position.visualScroll = scroller.current.scrollTop;
+              }
             }
           }
         };
         runtime.current = { session, position, crepe, view, document, sync, flush, closeInline: () => inlineEditing?.close(), outline, publish, restoreCursor };
-        if (activeRef.current) { sync(sourceRef.current); restoreCursor(true); }
+        if (visibleRef.current) {
+          sync(sourceRef.current);
+          if (activeRef.current) restoreCursor(true);
+        }
         cleanupFlush = registerDocumentFlush(tabId, () => { if (activeRef.current) flush(); });
         cleanupAccessibility = installMarkdownAccessibility(view);
         crepe.setReadonly(readonlyRef.current);
@@ -523,7 +612,10 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
         }
       } else await crepe.destroy();
     }).catch(err => logError("Markdown visual editor cleanup failed", err));
+    let bindingsReleased = false;
     const releaseBindings = () => {
+      if (bindingsReleased) return;
+      bindingsReleased = true;
       host.removeEventListener("click", openTooltipLink, true);
       cleanupFlush(); cleanupInput(); cleanupAccessibility(); cleanupCompositionViewport(); cleanupInlineSource(); cleanupTypewriter(); cleanupFootnotes(); cleanupLinkSelection(); cleanupPlainPaste();
       if (runtime.current?.crepe === crepe) runtime.current = null;
@@ -556,7 +648,6 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
   useLayoutEffect(() => {
     runtime.current?.view.dom.dispatchEvent(new CustomEvent("deditor-theme-change", { detail: theme }));
   }, [theme, runtimeVersion]);
-  useLayoutEffect(() => { if (visible) runtime.current?.sync(source); }, [source, visible, active]);
   useEffect(() => { runtime.current?.outline(); }, [ready]);
   useEffect(() => {
     const scroll = scroller.current, rt = runtime.current; if (!active || !ready || !scroll || !rt) return;
@@ -594,30 +685,41 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
     if (!active) {
       rt.view.dom.dispatchEvent(new Event("deditor-diagram-overview-close"));
       if (wasActive.current) {
+        rt.flush();
         rt.view.dom.dispatchEvent(new Event("deditor-visual-deactivate"));
         rt.closeInline();
-        if (rt.view.dom.ownerDocument.activeElement === rt.view.dom) rt.view.dom.blur();
+        const activeEl = rt.view.dom.ownerDocument.activeElement;
+        if (activeEl && rt.view.dom.contains(activeEl) && isHtmlElement(activeEl)) activeEl.blur();
         rt.session.endComposition(); rt.session.breakGroup();
+        lastVisualSourceCursor.current = rt.position.sourceCursor;
         setSearchOpen(false);
       }
-      if (getVisualEditor()?.owner === owner.current) setVisualEditor(null);
+      if (getVisualEditor()?.owner === owner.current) {
+        setVisualEditor(null);
+        useEditorStore.getState().setActiveSelectionLength(0);
+      }
+      // Keep an unfocused visible split pane synchronized with edits in the other pane.
+      if (visible) rt.sync(source);
     } else if (!wasActive.current) {
-      // Synchronize once on return; source edits must never be overwritten by
-      // the suspended projection, including save/close and external reloads.
+      // Synchronize once on return BEFORE restoring cursor; preserve sourceCursor
+      // written in Source mode so sync() does not overwrite it with the old visual caret.
       const sourceCursor = rt.position.sourceCursor;
+      const cursorMoved = sourceCursor !== null && sourceCursor !== lastVisualSourceCursor.current;
       rt.sync(sourceRef.current);
       rt.position.sourceCursor = sourceCursor;
-      rt.restoreCursor(); rt.outline();
+      rt.restoreCursor(false, cursorMoved); rt.outline();
+    } else if (visible) {
+      rt.sync(source);
     }
     if (readonly) rt.closeInline();
     if (rt.crepe.readonly !== readonly) {
       rt.crepe.setReadonly(readonly);
       rt.view.dom.dispatchEvent(new Event("deditor-editable-change"));
     }
-    rt.session.breakGroup();
+    if (active !== wasActive.current) rt.session.breakGroup();
     if (active) rt.publish();
     wasActive.current = active;
-  }, [active, visible, readonly, ready, tabId]);
+  }, [active, visible, source, readonly, ready, runtimeVersion, tabId]);
   useEffect(() => { if (runtime.current) {runtime.current.view.dom.spellcheck = writing.spellcheck; runtime.current.view.dom.dispatchEvent(new Event("deditor-writing-change"));} }, [writing, ready]);
   useEffect(() => { if (searchOpen) (searchFocus.current ? replaceInput.current : searchInput.current)?.focus(); }, [searchOpen]);
   useEffect(() => {
@@ -682,9 +784,13 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
       showMatches(remaining, nextIndex, true);
     }
     // The clicked replace button can become disabled when the last match is
-    // removed. Keep keyboard focus in the search panel so Escape still returns
-    // to the document instead of leaving subsequent typing on the page body.
-    searchInput.current?.focus();
+    // removed. Keep keyboard focus inside the search panel without stealing
+    // focus away from the Replace input during repeated Enter replacements.
+    const doc = scroller.current?.ownerDocument ?? document;
+    const focusedEl = doc.activeElement as HTMLElement | null;
+    if (!focusedEl || !focusedEl.isConnected || (focusedEl as HTMLButtonElement).disabled || !focusedEl.closest(".cm-search")) {
+      searchInput.current?.focus();
+    }
   };
   return <MarkdownDocumentSurface editorHost fontSize={fontSize} documentTheme={writing.documentTheme} className="md-visual-shell" data-md-focus={writing.focusParagraph} data-readonly={readonly}
     onKeyDownCapture={event => {
@@ -693,7 +799,9 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
       const mod = event.metaKey || event.ctrlKey;
       if (mod && !event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); event.stopPropagation(); openSearch(event.altKey && !readonly); }
       const target = event.target as HTMLElement;
-      if (mod && (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y") && target.closest(".ProseMirror")) {
+      if (mod && (event.key.toLowerCase() === "z" || event.key.toLowerCase() === "y")
+        && target.closest(".ProseMirror") === runtime.current?.view.dom
+        && (!target.closest("input, textarea, select") || target.closest(".cm-editor"))) {
         event.preventDefault(); event.stopPropagation();
         if (!readonly) markdownHistory(event.shiftKey || event.key.toLowerCase() === "y", tabId);
       }
@@ -715,7 +823,13 @@ export default function MarkdownVisualEditor({ tabId, readonly = false, active: 
       <MarkdownOutline items={headings.map(item => ({...item, id: String(item.pos)}))} current={String(activeHeading)} active={active} navigate={id => {
         const pos = Number(id), rt = runtime.current, scroll = scroller.current;
         if (!rt || !scroll) return;
-        select(pos); rt.view.focus();
+        const targetNode = rt.view.state.doc.nodeAt(pos - 1);
+        if (targetNode?.type.name === "deditor_raw") {
+          rt.view.dispatch(rt.view.state.tr.setSelection(NodeSelection.create(rt.view.state.doc, pos - 1)));
+          rt.view.focus();
+        } else {
+          select(pos); rt.view.focus();
+        }
         const node = rt.view.nodeDOM(pos - 1);
         if (isHtmlElement(node)) scroll.scrollTo({top: Math.max(0, node.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop - 16), behavior: "auto"});
         clickedHeading.current = {pos, scrollTop: scroll.scrollTop}; setActiveHeading(pos);

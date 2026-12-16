@@ -24,7 +24,11 @@ export const editableBlockquote = blockquoteSchema.extendSchema(previous => ctx 
       }
       state.openNode("blockquote").openNode("paragraph").addNode("text", undefined, `[!${node.attrs.callout}]\n`);
       if (node.firstChild?.type.name === "paragraph") {
-        state.next(node.firstChild.content).closeNode();
+        const first = node.firstChild;
+        const terminalBreak = first.lastChild?.type.name === "hardbreak" && !first.lastChild.attrs.isInline;
+        state.next(terminalBreak ? first.content.cut(0, first.content.size - 1) : first.content);
+        if (terminalBreak) state.addNode("html", undefined, "<br>");
+        state.closeNode();
         node.forEach((child, _offset, index) => { if (index) state.next(child); });
       } else { state.closeNode().next(node.content); }
       state.closeNode();

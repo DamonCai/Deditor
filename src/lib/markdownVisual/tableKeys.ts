@@ -66,14 +66,21 @@ export function handleTableKeys(view: EditorView, event: KeyboardEvent) {
     }
   }
   if (!inTable) return false;
+  // Let active emoji autocomplete consume Enter/Tab before table cell navigation.
+  if (view.dom.hasAttribute("data-md-emoji-open") && (event.key === "Enter" || event.key === "Tab")) return false;
   if (event.key === "Enter" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
     && !view.composing && !event.isComposing && event.keyCode !== 229) {
     // GFM binds plain Enter to ExitTable. Keep ordinary line breaks in the
     // cell; its serializer persists hardbreaks as <br>. Mod-Enter still exits.
+    // Yield to list plugins when the caret is inside a bullet/ordered list in the cell.
     if (selection instanceof TextSelection) {
       let cellDepth = selection.$from.depth;
       while (cellDepth > 0 && !["table_cell", "table_header"].includes(selection.$from.node(cellDepth).type.name)) cellDepth--;
-      if (cellDepth && selection.$from.sharedDepth(selection.to) >= cellDepth) {
+      let inCellList = false;
+      for (let d = selection.$from.depth; d > cellDepth; d--) {
+        if (selection.$from.node(d).type.name === "list_item") { inCellList = true; break; }
+      }
+      if (cellDepth && !inCellList && selection.$from.sharedDepth(selection.to) >= cellDepth) {
         event.preventDefault();
         view.dispatch(view.state.tr.setMeta("hardbreak", true).replaceSelectionWith(view.state.schema.nodes.hardbreak.create()).scrollIntoView());
         return true;

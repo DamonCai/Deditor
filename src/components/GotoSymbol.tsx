@@ -79,24 +79,32 @@ export default function GotoSymbol({ open, onClose }: Props) {
   const choose = (idx: number) => {
     const r = results[idx];
     if (!r) return;
-    const visual = getVisualEditor();
-    if (visual?.navigate) { visual.navigate(r.sym.line); onClose(); return; }
-    const view = getActiveView();
-    if (view) {
-      const total = view.state.doc.lines;
-      const lineNum = Math.min(Math.max(1, r.sym.line), total);
-      try {
-        const line = view.state.doc.line(lineNum);
-        view.dispatch({
-          selection: { anchor: line.from },
-          scrollIntoView: true,
-        });
-        view.focus();
-      } catch {
-        /* doc has changed since extraction; just close */
-      }
-    }
+    const targetLine = r.sym.line;
+    // Close modal BEFORE navigating/focusing so useModalFocus unmount cleanup
+    // does not steal focus back to the previous element (e.g. an open diagram).
     onClose();
+    requestAnimationFrame(() => {
+      const visual = getVisualEditor();
+      if (visual?.navigate) {
+        visual.navigate(targetLine, 1, { center: true });
+        return;
+      }
+      const view = getActiveView();
+      if (view) {
+        const total = view.state.doc.lines;
+        const lineNum = Math.min(Math.max(1, targetLine), total);
+        try {
+          const line = view.state.doc.line(lineNum);
+          view.dispatch({
+            selection: { anchor: line.from },
+            scrollIntoView: true,
+          });
+          view.focus();
+        } catch {
+          /* doc has changed since extraction */
+        }
+      }
+    });
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {

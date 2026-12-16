@@ -3,6 +3,7 @@ import { remarkStringifyOptionsCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { decodeHTMLStrict } from "entities";
 import { codePointAtPos, codePointBefore, encodeAttentionSide } from "../markdownEmphasis";
+import { emojiValue } from "../markdownShorthand";
 import type { SourceNode } from "./document";
 import { parseSourceSyntax } from "./sourceSyntax";
 const tags: Record<string, string> = { deditor_underline: "u", deditor_sup: "sup", deditor_sub: "sub" };
@@ -70,8 +71,8 @@ export function inlineHtmlMarks(tree: SourceNode) {
       if (other.value?.toLowerCase() === close && --depth === 0) break;
       if (new RegExp(`^<${tagName}(?:\\s[^<>]*)?>$`, "i").test(other.value ?? "")) depth++;
     }
-    if (end === tree.children.length) { result.push(node); continue; }
-    const type = tag ? Object.keys(tags).find(key => tags[key] === tag)! : color ? color[1] === "color" ? "deditor_color" : "deditor_background" : "deditor_html";
+    if (end === tree.children.length || end === i + 1) { result.push(node); continue; }
+    const type = tag ? Object.keys(tags).find(key => tags[key] === tag)! : color ? color[1].toLowerCase() === "color" ? "deditor_color" : "deditor_background" : "deditor_html";
     const mark: SourceNode = { type, value: type === "deditor_html" ? node.value : color?.[2], children: tree.children.slice(i + 1, end), position: node.position && tree.children[end].position ? { start: node.position.start, end: tree.children[end].position!.end } : undefined };
     inlineHtmlMarks(mark); result.push(mark); i = end;
   }
@@ -81,8 +82,10 @@ export const inlineSchemas = kinds.map(kind => $markSchema(kind, () => {
   const markerAttr = kind === "deditor_color" ? "data-deditor-color" : "data-deditor-background";
   return {
     attrs: { color: { default: "#000000" } },
-    parseDOM: tags[kind] ? [{ tag: tags[kind] }] : [{ tag: "span[style]", getAttrs: (dom: HTMLElement) => {
-      if (dom.hasAttribute("data-md-inline-source")) return false;
+    parseDOM: tags[kind]
+      ? [{ tag: tags[kind], getAttrs: (dom: HTMLElement) => dom.hasAttribute("data-deditor-html") || dom.hasAttribute("data-md-shorthand") ? false : null }]
+      : [{ tag: "span[style]", getAttrs: (dom: HTMLElement) => {
+      if (dom.hasAttribute("data-md-inline-source") || dom.hasAttribute("data-deditor-html")) return false;
       // During live DOM mutations inside the editor, WebKit/Chromium can
       // synthesize <span style="color:...; background-color:..."> from
       // computed styles when merging/deleting elements. Only authored marks
@@ -98,6 +101,18 @@ export const inlineSchemas = kinds.map(kind => $markSchema(kind, () => {
 }));
 export const faithfulInlineHtml = $markSchema("deditor_html", () => ({
   attrs: { opening: { default: "<span>" } },
+  excludes: "",
+  parseDOM: [
+    { tag: "[data-deditor-html]", priority: 70, getAttrs: (dom: HTMLElement) => {
+      const opening = dom.getAttribute("data-deditor-html");
+      return opening ? { opening } : false;
+    } },
+    { tag: "font[color]", priority: 60, getAttrs: (dom: HTMLElement) => {
+      const color = dom.getAttribute("color")?.trim();
+      if (!color || /[<>"']/.test(color)) return false;
+      return { opening: `<font color="${color}">` };
+    } },
+  ],
   // Only inline presentation reaches the live DOM. Source attributes, including
   // scripts and positioning styles, remain inert in the Markdown document.
   toDOM: mark => {
@@ -105,12 +120,12 @@ export const faithfulInlineHtml = $markSchema("deditor_html", () => ({
     element.innerHTML = mark.attrs.opening;
     const original = element.content.firstElementChild as HTMLElement | null;
     const tag = original?.tagName.toLowerCase() ?? "span";
-    if (tag === "font" && legacyFontColor.test(mark.attrs.opening)) return ["font", { color: original!.getAttribute("color") }, 0];
+    if (tag === "font" && legacyFontColor.test(mark.attrs.opening)) return ["font", { color: original!.getAttribute("color"), "data-deditor-html": mark.attrs.opening }, 0];
     const style = ["color", "background-color", "font-weight", "font-style", "text-decoration"].map(property => {
       const value = original?.style?.getPropertyValue(property);
       return value ? `${property}:${value}` : "";
     }).filter(Boolean).join(";");
-    return [safeInlineTags.has(tag) ? tag : "span", { style }, 0];
+    return [safeInlineTags.has(tag) ? tag : "span", { ...(style ? { style } : {}), "data-deditor-html": mark.attrs.opening }, 0];
   },
   parseMarkdown: { match: node => node.type === "deditor_html", runner: (state, node, type) => {
     state.openMark(type, { opening: node.value }); state.next(node.children); state.closeMark(type);
@@ -126,10 +141,18 @@ export const faithfulInlineHtml = $markSchema("deditor_html", () => ({
 function blockAllowsPlainDollars(parent: unknown): boolean {
   const block = parent as { type?: string; children?: SourceNode[] } | undefined;
   if (!block || !["paragraph", "heading", "tableCell"].includes(block.type ?? "")) return false;
-  let total = 0, allCurrency = true, hasMath = false;
-  const walk = (node: SourceNode) => {
-    if (node.type === "inlineMath" || node.type === "math") { hasMath = true; return; }
-    if (node.type === "inlineCode" || node.type === "code" || node.type === "html") return;
+  let total = 0, allCurrency = true, hasMathOrOtherDollar = false;
+  const walk = (node: SourceNode & { url?: string; title?: string; opening?: string }) => {
+    if (hasMathOrOtherDollar) return;
+    if (node.type === "inlineMath" || node.type === "math") { hasMathOrOtherDollar = true; return; }
+    if (node.type === "inlineCode" || node.type === "code" || node.type === "html") {
+      if (node.value?.includes("$")) hasMathOrOtherDollar = true;
+      return;
+    }
+    if (node.url?.includes("$") || node.title?.includes("$") || node.opening?.includes("$")) {
+      hasMathOrOtherDollar = true;
+      return;
+    }
     if (node.type === "text" && node.value) {
       const value = node.value;
       for (let i = 0; i < value.length; i++) {
@@ -143,7 +166,7 @@ function blockAllowsPlainDollars(parent: unknown): boolean {
     node.children?.forEach(walk);
   };
   block.children?.forEach(walk);
-  return !hasMath && total > 0 && (total === 1 || allCurrency);
+  return !hasMathOrOtherDollar && total > 0 && (total === 1 || allCurrency);
 }
 export function plainUnneededTextEscapes(value: string, before = "", after = "", plainDollars = false) {
   let plain = value.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, "_");
@@ -200,8 +223,28 @@ export function plainUnneededTextEscapes(value: string, before = "", after = "",
     if (/(?:^|[^A-Za-z\d])www$/i.test(prefix) || offset < 3 && /(?:^|[^A-Za-z\d])w{1,3}$/i.test(prefix)) return escape;
     return ".";
   });
+  plain = plain.replace(/(?<!\\)\\\^/g, (escape, offset: number) => {
+    const left = plain.slice(0, offset);
+    const right = plain.slice(offset + 2);
+    if ((offset === 0 ? before === "^" : left.endsWith("^")) || (right ? right.startsWith("^") || right.startsWith("\\^") : after === "^")) return escape;
+    let start = offset;
+    while (start > 0 && !/\s/.test(plain[start - 1])) {
+      if (plain[start - 1] === "^") return escape;
+      start--;
+    }
+    if (start === 0 && before && !/\s/.test(before)) return escape;
+    let end = offset + 2;
+    while (end < plain.length && !/\s/.test(plain[end])) {
+      if (plain[end] === "^") return escape;
+      end++;
+    }
+    if (end === plain.length && after && !/\s/.test(after)) return escape;
+    return "^";
+  });
   plain = plain.replace(/(?<!\\)\\:/g, (escape, offset: number) => {
     const right = plain.slice(offset + 2);
+    const emojiMatch = (right + after).match(/^([\w+-]+)\\?:/);
+    if (emojiMatch && emojiValue(emojiMatch[1])) return escape;
     if (right ? !right.startsWith("//") && !(right === "/" && after === "/") : after !== "/") return ":";
     const prefix = before + plain.slice(0, offset);
     if (/(?:^|[^A-Za-z])https?$/i.test(prefix) || offset < 5 && /^(?:h|ht|htt|http|https|t|tt|ttp|ttps|tp|tps|p|ps|s)$/i.test(plain.slice(0, offset)) && /[A-Za-z]/.test(before)) return escape;
@@ -265,13 +308,15 @@ function createAttentionHandler(kind: "strong" | "emphasis") {
       if (between.length > 0) {
         const beforeOuter = codePointBefore(info.before ?? "", (info.before ?? "").length);
         const betweenHead = codePointAtPos(between, 0);
-        open = encodeAttentionSide(beforeOuter, betweenHead, marker);
+        const beforeLoneSurrogate = beforeOuter !== null && beforeOuter >= 0xd800 && beforeOuter <= 0xdfff;
+        open = beforeLoneSurrogate ? { inside: false, outside: false } : encodeAttentionSide(beforeOuter, betweenHead, marker);
         if (open.inside && betweenHead !== null) {
           between = encodeCharRef(betweenHead) + between.slice(betweenHead > 0xffff ? 2 : 1);
         }
         const afterOuter = codePointAtPos(info.after ?? "", 0);
         const betweenTail = codePointBefore(between, between.length);
-        close = encodeAttentionSide(afterOuter, betweenTail, marker);
+        const afterLoneSurrogate = afterOuter !== null && afterOuter >= 0xd800 && afterOuter <= 0xdfff;
+        close = afterLoneSurrogate ? { inside: false, outside: false } : encodeAttentionSide(afterOuter, betweenTail, marker);
         if (close.inside && betweenTail !== null) {
           between = between.slice(0, -(betweenTail > 0xffff ? 2 : 1)) + encodeCharRef(betweenTail);
         }
@@ -300,8 +345,8 @@ export function configureInlineSerialization(ctx: Ctx) {
     deditor_bare_link: bareLinkHandler,
     deditor_html: (node: { opening: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => node.opening + state.containerPhrasing(node, info) + `</${node.opening.match(/^<([a-z]+)/i)?.[1] ?? "span"}>`,
     ...Object.fromEntries([
-      ...(prev.handlers?.strong ? [] : [["strong", cjkStrongHandler]]),
-      ...(prev.handlers?.emphasis ? [] : [["emphasis", cjkEmphasisHandler]]),
+      ["strong", cjkStrongHandler],
+      ["emphasis", cjkEmphasisHandler],
       ...kinds.map(kind => [kind, (node: { color: string }, _parent: unknown, state: { containerPhrasing: (node: unknown, info: unknown) => string }, info: unknown) => opening(kind, node.color) + state.containerPhrasing(node, info) + `</${tags[kind] ?? "span"}>`]),
     ]),
   } }));

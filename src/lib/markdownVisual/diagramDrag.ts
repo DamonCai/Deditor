@@ -57,10 +57,10 @@ export function moveBlock(view: EditorView, from: number, to: number) {
 export function blockDrag(view: EditorView, dom: HTMLElement, handle: HTMLButtonElement, getPos: () => number | undefined) {
   type Drag = { doc: ProseNode; from: number; pointer: number; x: number; y: number; currentX: number; currentY: number; active: boolean; target?: number };
   let drag: Drag | undefined, frame = 0;
-  const owner = dom.ownerDocument;
-  const events = editorWindow(dom);
+  const owner = view.dom.ownerDocument;
+  const events = editorWindow(view.dom);
   const scroll = view.dom.closest<HTMLElement>('.md-visual-scroll');
-  const line = document.createElement('div'); line.className = 'md-diagram-drop-line'; line.hidden = true;
+  const line = owner.createElement('div'); line.className = 'md-diagram-drop-line'; line.hidden = true;
   line.setAttribute('aria-hidden', 'true');
   const clear = () => {
     const previous = drag;

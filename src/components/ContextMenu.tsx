@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { observeEditorFrameDocuments } from "../lib/editorFrame";
 
 export interface MenuAction {
   label: string;
@@ -30,11 +31,24 @@ export default function ContextMenu({ x, y, items, onClose }: Props) {
       window.addEventListener("contextmenu", onDocClick);
     }, 0);
     window.addEventListener("keydown", onEsc);
+    const stopFrames = observeEditorFrameDocuments((doc) => {
+      const win = doc.defaultView;
+      if (!win) return () => {};
+      win.addEventListener("mousedown", onDocClick);
+      win.addEventListener("contextmenu", onDocClick);
+      win.addEventListener("keydown", onEsc);
+      return () => {
+        win.removeEventListener("mousedown", onDocClick);
+        win.removeEventListener("contextmenu", onDocClick);
+        win.removeEventListener("keydown", onEsc);
+      };
+    });
     return () => {
       clearTimeout(t);
       window.removeEventListener("mousedown", onDocClick);
       window.removeEventListener("contextmenu", onDocClick);
       window.removeEventListener("keydown", onEsc);
+      stopFrames();
     };
   }, [onClose]);
 

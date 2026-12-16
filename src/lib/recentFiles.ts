@@ -17,6 +17,9 @@ export function filterRecentFiles(paths: string[], query: string): string[] {
 /** Same binding for browser previews; the native File menu owns it in Tauri. */
 export function handleRecentFilesKey(event: KeyboardEvent): boolean {
   if (isWindowCloseCommitted() || event.isComposing || event.key.toLowerCase() !== "e" || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false;
+  // Preserve macOS Emacs Ctrl+E (end-of-line) inside editable editors.
+  if (event.ctrlKey && !event.metaKey && typeof navigator !== "undefined" && /Mac/i.test(navigator.platform || navigator.userAgent)
+    && (event.target as Element | null)?.closest?.(".ProseMirror, .cm-content")) return false;
   if (!isEnabled(useEditorStore.getState().shortcuts, "file_recent")) return false;
   event.preventDefault();
   event.stopPropagation();

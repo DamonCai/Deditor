@@ -38,7 +38,9 @@ function resolveAfterCodePoint(
   const peekLow: Construct = {
     tokenize(checkEffects, checkOk, checkNok) {
       return (high) => {
+        checkEffects.enter("data");
         checkEffects.consume(high);
+        checkEffects.exit("data");
         return (next) => {
           low = next;
           return next !== null && next >= 0xdc00 && next <= 0xdfff

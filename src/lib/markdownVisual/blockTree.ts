@@ -6,7 +6,8 @@ export function editableBlockTree(tree: SourceNode, source: string) {
   if (tree.type === "blockquote") {
     const paragraph = tree.children?.[0], first = paragraph?.children?.[0];
     const match = first?.type === "text" ? first.value?.match(alertPattern) : null;
-    if (match && first && paragraph) {
+    const standaloneMarker = match && (match[0].includes("\n") || paragraph!.children!.length === 1 || paragraph!.children![1]?.type === "break");
+    if (standaloneMarker && match && first && paragraph) {
       (tree as SourceNode & { callout?: string }).callout = match[1].toUpperCase();
       first.value = first.value!.slice(match[0].length);
       if (!first.value) {

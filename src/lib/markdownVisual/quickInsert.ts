@@ -3,6 +3,7 @@ import { $prose } from '@milkdown/kit/utils';
 import { parserCtx } from '@milkdown/kit/core';
 import { Plugin, Selection } from '@milkdown/kit/prose/state';
 import { tStatic } from '../i18n';
+import { useEditorStore } from '../../store/editor';
 
 const items = [
   { key: 'md.table', words: 'table 表格', source: '| A | B |\n| --- | --- |\n|   |   |' },
@@ -37,7 +38,10 @@ export const markdownQuickInsert = $prose(ctx => new Plugin({
     const choose = (selected: number) => {
       const current = query(), item = matches[selected];
       if (!current || !item || `${current.from}:${current.text}` !== signature) return close();
-      const parsed = ctx.get(parserCtx)(item.source);
+      const source = item.key === 'md.codeblock'
+        ? `\`\`\`${useEditorStore.getState().markdownSettings.defaultCodeLanguage}\n\n\`\`\``
+        : item.source;
+      const parsed = ctx.get(parserCtx)(source);
       if (!parsed) return;
       close();
       const tr = view.state.tr.replaceWith(current.from, current.to, parsed.content);

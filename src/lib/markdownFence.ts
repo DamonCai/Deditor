@@ -11,8 +11,10 @@
 export function normalizeMarkdownFences(source: string): string {
   // Ordinary documents, including normal fenced code, stay on the existing
   // hot path without allocating an array of every source line.
-  if (!/^ {0,3}(?:\\[\\` \t]*|`{3,}[\\` \t]+)[A-Za-z0-9_+#-]+[ \t]*\r?$/m.test(source)) return source;
+  if (!/^ {0,3}(?:\\[\\ \t]*`[\\` \t]*|`{3,}[\\` \t]+)[A-Za-z0-9_+#-]+[ \t]*\r?$/m.test(source)) return source;
   let fenceLength = 0;
+  let fenceChar: "`" | "~" = "`";
+  let fenceTolerant = false;
   return source.split(/(?<=\n)/).map(part => {
     const newline = part.endsWith("\n") ? "\n" : "";
     const lineWithCr = newline ? part.slice(0, -1) : part;
@@ -20,14 +22,17 @@ export function normalizeMarkdownFences(source: string): string {
     const line = cr ? lineWithCr.slice(0, -1) : lineWithCr;
 
     if (fenceLength) {
-      const standardClose = line.match(/^ {0,3}(`{3,})[ \t]*$/);
-      if (standardClose && standardClose[1].length >= fenceLength) fenceLength = 0;
-      else {
+      const standardClose = fenceChar === "`" ? line.match(/^ {0,3}(`{3,})[ \t]*$/) : line.match(/^ {0,3}(~{3,})[ \t]*$/);
+      if (standardClose && standardClose[1].length >= fenceLength) {
+        fenceLength = 0;
+        fenceTolerant = false;
+      } else if (fenceTolerant && fenceChar === "`") {
         const tolerantClose = line.match(/^( {0,3})([\\` \t]+)$/);
         const ticks = tolerantClose?.[2].match(/`/g)?.length ?? 0;
         if (tolerantClose && ticks >= fenceLength && !/^(?:\\`[ \t]*)+$/.test(tolerantClose[2])) {
           const marker = tolerantClose[2];
           fenceLength = 0;
+          fenceTolerant = false;
           return tolerantClose[1] + "`".repeat(Math.min(ticks, marker.length))
             + " ".repeat(Math.max(0, marker.length - ticks)) + cr + newline;
         }
@@ -35,9 +40,18 @@ export function normalizeMarkdownFences(source: string): string {
       return part;
     }
 
-    const standardOpen = line.match(/^ {0,3}(`{3,})[^`]*$/);
-    if (standardOpen) {
-      fenceLength = standardOpen[1].length;
+    const standardBacktickOpen = line.match(/^ {0,3}(`{3,})[^`]*$/);
+    if (standardBacktickOpen) {
+      fenceLength = standardBacktickOpen[1].length;
+      fenceChar = "`";
+      fenceTolerant = false;
+      return part;
+    }
+    const standardTildeOpen = line.match(/^ {0,3}(~{3,}).*$/);
+    if (standardTildeOpen) {
+      fenceLength = standardTildeOpen[1].length;
+      fenceChar = "~";
+      fenceTolerant = false;
       return part;
     }
 
@@ -54,6 +68,8 @@ export function normalizeMarkdownFences(source: string): string {
     // Requiring an escape or more than one run avoids touching valid fences.
     if (!marker.includes("\\") && runs.length < 2) return part;
     fenceLength = Math.max(3, runs[0]?.length ?? 0);
+    fenceChar = "`";
+    fenceTolerant = true;
     const normalized = "`".repeat(fenceLength) + " ".repeat(marker.length - fenceLength);
     return tolerantOpen[1] + normalized + tolerantOpen[3] + tolerantOpen[4] + cr + newline;
   }).join("");

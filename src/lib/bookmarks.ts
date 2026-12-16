@@ -77,6 +77,7 @@ function jumpBookmark(view: EditorView, dir: 1 | -1): boolean {
   const set = view.state.field(bookmarkField, false);
   if (!set || set.size === 0) return false;
   const here = view.state.selection.main.head;
+  const lineStart = view.state.doc.lineAt(here).from;
   const positions: number[] = [];
   set.between(0, view.state.doc.length, (from) => {
     positions.push(from);
@@ -89,7 +90,7 @@ function jumpBookmark(view: EditorView, dir: 1 | -1): boolean {
     if (target === undefined) target = positions[0]; // wrap around
   } else {
     for (let i = positions.length - 1; i >= 0; i--) {
-      if (positions[i] < here) {
+      if (positions[i] < lineStart) {
         target = positions[i];
         break;
       }

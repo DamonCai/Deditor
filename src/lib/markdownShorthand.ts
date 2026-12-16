@@ -89,4 +89,10 @@ export function remarkShorthand(this: Processor) {
   const data = this.data();
   (data.micromarkExtensions ??= []).push(syntax);
   (data.fromMarkdownExtensions ??= []).push(fromMarkdown);
+  (data.toMarkdownExtensions ??= []).push({
+    unsafe: [
+      { character: "^", inConstruct: "phrasing" },
+      { character: ":", inConstruct: "phrasing" },
+    ],
+  });
 }

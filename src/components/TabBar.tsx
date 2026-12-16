@@ -8,6 +8,7 @@ import { useT, tStatic } from "../lib/i18n";
 import LangIcon from "./LangIcon";
 import ContextMenu, { type MenuItem } from "./ContextMenu";
 import { Button } from "./ui/Button";
+import { observeEditorFrameDocuments } from "../lib/editorFrame";
 
 function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
@@ -100,9 +101,9 @@ function TabBarImpl({ deferReveal = false }: { deferReveal?: boolean }) {
   }, []);
 
   useEffect(() => {
-    const onMove = (e: MouseEvent) => {
+    const moveAt = (clientX: number) => {
       if (!dragState.current) return;
-      const dx = Math.abs(e.clientX - dragState.current.startX);
+      const dx = Math.abs(clientX - dragState.current.startX);
       if (dx < 5) return;
 
       isDragging.current = true;
@@ -114,7 +115,7 @@ function TabBarImpl({ deferReveal = false }: { deferReveal?: boolean }) {
       let insertBeforeIdx: number | null = null;
       for (let i = 0; i < tabEls.length; i++) {
         const r = tabEls[i].getBoundingClientRect();
-        if (e.clientX < r.left + r.width / 2) {
+        if (clientX < r.left + r.width / 2) {
           insertBeforeIdx = i;
           break;
         }
@@ -133,6 +134,7 @@ function TabBarImpl({ deferReveal = false }: { deferReveal?: boolean }) {
         if (last) last.style.borderRight = "3px solid var(--accent)";
       }
     };
+    const onMove = (e: MouseEvent) => moveAt(e.clientX);
 
     const onUp = () => {
       if (!dragState.current) return;
@@ -156,9 +158,24 @@ function TabBarImpl({ deferReveal = false }: { deferReveal?: boolean }) {
 
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    const stopFrames = observeEditorFrameDocuments((doc, frame) => {
+      const win = doc.defaultView;
+      if (!win) return () => {};
+      const onFrameMove = (e: MouseEvent) => {
+        if (!dragState.current) return;
+        moveAt(e.clientX + frame.getBoundingClientRect().left);
+      };
+      win.addEventListener("mousemove", onFrameMove);
+      win.addEventListener("mouseup", onUp);
+      return () => {
+        win.removeEventListener("mousemove", onFrameMove);
+        win.removeEventListener("mouseup", onUp);
+      };
+    });
     return () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      stopFrames();
     };
   }, [reorderTabs]);
 
@@ -489,10 +506,21 @@ function OverflowDropdown({
       window.addEventListener("mousedown", onDocDown);
     }, 0);
     window.addEventListener("keydown", onEsc);
+    const stopFrames = observeEditorFrameDocuments((doc) => {
+      const win = doc.defaultView;
+      if (!win) return () => {};
+      win.addEventListener("mousedown", onDismiss);
+      win.addEventListener("keydown", onEsc);
+      return () => {
+        win.removeEventListener("mousedown", onDismiss);
+        win.removeEventListener("keydown", onEsc);
+      };
+    });
     return () => {
       clearTimeout(timer);
       window.removeEventListener("mousedown", onDocDown);
       window.removeEventListener("keydown", onEsc);
+      stopFrames();
     };
   }, [anchorRef, onDismiss]);
 

@@ -304,31 +304,63 @@ export const cjkMarkdownExtension: MarkdownConfig = {
         let closeStart = start;
         const origCloseLen = pos - start;
         if (canClose) {
+          const parts = (cx as unknown as { parts?: unknown[] }).parts;
           while (closeStart < pos) {
-            const openIndex = cx.findOpeningDelimiter(delim);
-            if (openIndex === null) break;
-            const open = cx.getDelimiterAt(openIndex);
-            if (!open) break;
+            let openIndex: number | null = null;
+            let open: ReturnType<InlineContext["getDelimiterAt"]> = null;
+            let openCanClose = false;
+            if (Array.isArray(parts)) {
+              for (let idx = parts.length - 1; idx >= 0; idx--) {
+                const candidate = cx.getDelimiterAt(idx) as ({ from: number; to: number; type: DelimiterType; side?: number } | null);
+                if (!candidate || candidate.type !== delim || !((candidate.side ?? 0) & 1)) continue;
+                let runStart = candidate.from;
+                while (runStart > cx.offset && cx.char(runStart - 1) === next) runStart--;
+                let runEnd = candidate.to;
+                while (runEnd < cx.end && cx.char(runEnd) === next) runEnd++;
+                const origOpenLen = runEnd - runStart;
+                const candCanClose = computeDelimiterFlanking(
+                  lezerCodePointBefore(cx, runStart),
+                  lezerCodePointAt(cx, runEnd),
+                  next === 95,
+                ).canClose;
+                if (
+                  (canOpen || candCanClose) &&
+                  (origOpenLen + origCloseLen) % 3 === 0 &&
+                  (origOpenLen % 3 !== 0 || origCloseLen % 3 !== 0)
+                ) {
+                  continue;
+                }
+                openIndex = idx;
+                open = candidate;
+                openCanClose = candCanClose;
+                break;
+              }
+            } else {
+              openIndex = cx.findOpeningDelimiter(delim);
+              open = openIndex !== null ? cx.getDelimiterAt(openIndex) : null;
+              if (open) {
+                let runStart = open.from;
+                while (runStart > cx.offset && cx.char(runStart - 1) === next) runStart--;
+                let runEnd = open.to;
+                while (runEnd < cx.end && cx.char(runEnd) === next) runEnd++;
+                const origOpenLen = runEnd - runStart;
+                openCanClose = computeDelimiterFlanking(
+                  lezerCodePointBefore(cx, runStart),
+                  lezerCodePointAt(cx, runEnd),
+                  next === 95,
+                ).canClose;
+                if (
+                  (canOpen || openCanClose) &&
+                  (origOpenLen + origCloseLen) % 3 === 0 &&
+                  (origOpenLen % 3 !== 0 || origCloseLen % 3 !== 0)
+                ) {
+                  openIndex = null;
+                }
+              }
+            }
+            if (openIndex === null || !open) break;
             const openLen = open.to - open.from;
             const closeLen = pos - closeStart;
-            let runStart = open.from;
-            while (runStart > cx.offset && cx.char(runStart - 1) === next) runStart--;
-            let runEnd = open.to;
-            while (runEnd < cx.end && cx.char(runEnd) === next) runEnd++;
-            const origOpenLen = runEnd - runStart;
-            const openCanClose = computeDelimiterFlanking(
-              lezerCodePointBefore(cx, runStart),
-              lezerCodePointAt(cx, runEnd),
-              next === 95,
-            ).canClose;
-            // Respect CommonMark's "rule of 3" when either delimiter can both open and close.
-            if (
-              (canOpen || openCanClose) &&
-              (origOpenLen + origCloseLen) % 3 === 0 &&
-              (origOpenLen % 3 !== 0 || origCloseLen % 3 !== 0)
-            ) {
-              break;
-            }
             // Do not close across an unclosed `[` so link syntax retains precedence.
             if (cx.hasOpenLink && hasUnmatchedOpenBracket(cx.slice(open.to, closeStart))) {
               break;

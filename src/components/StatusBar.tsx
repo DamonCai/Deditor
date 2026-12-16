@@ -78,9 +78,23 @@ function StatusBarImpl() {
   const lines = doc?.lines ?? newlineOffsets.length + 1;
   const chars = content.length;
   const lang = detectLang(filePath);
-  const currentLine = doc?.lineAt(Math.min(doc.length, Math.max(0, cursorOffset)));
-  const { line, col } = currentLine ? { line: currentLine.number, col: Math.min(doc!.length, Math.max(0, cursorOffset)) - currentLine.from + 1 } : offsetToLineColCached(newlineOffsets, content.length, cursorOffset);
   const eol = useMemo(() => detectEol(content), [content]);
+  const lfCursor = useMemo(() => {
+    if (!doc) return 0;
+    if (eol !== "CRLF") return Math.min(doc.length, Math.max(0, cursorOffset));
+    if (cursorOffset <= 0) return 0;
+    let lo = 1, hi = doc.lines;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      const ln = doc.line(mid);
+      if (ln.from + (mid - 1) <= cursorOffset) lo = mid;
+      else hi = mid - 1;
+    }
+    const ln = doc.line(lo);
+    return Math.min(ln.to, Math.max(ln.from, cursorOffset - (lo - 1)));
+  }, [doc, eol, cursorOffset]);
+  const currentLine = doc?.lineAt(lfCursor);
+  const { line, col } = currentLine ? { line: currentLine.number, col: lfCursor - currentLine.from + 1 } : offsetToLineColCached(newlineOffsets, content.length, cursorOffset);
 
   return (
     <div

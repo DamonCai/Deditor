@@ -25,10 +25,12 @@ import {
   FiArrowLeft,
 } from "react-icons/fi";
 import { undo, redo, indentLess } from "@codemirror/commands";
+import { flushDocument } from "../lib/documentFlush";
 import {
   captureEditorTarget,
   getActiveEditorState,
   getActiveView,
+  getActiveViewTabId,
   insertBlock,
   prefixLines,
   setSelectionColor,
@@ -36,7 +38,7 @@ import {
   subscribeActiveEditor,
   wrapSelection,
 } from "../lib/editorBridge";
-import { useEditorStore } from "../store/editor";
+import { useEditorPaneId, useEditorStore } from "../store/editor";
 import { useT } from "../lib/i18n";
 import { Button } from "./ui/Button";
 import PreviewModeSwitch from "./PreviewModeSwitch";
@@ -48,17 +50,23 @@ const MarkdownExportDialog = lazy(() => import("./MarkdownExportDialog"));
 
 export default function MarkdownToolbar() {
   const t = useT();
+  const paneId = useEditorPaneId();
+  const focusedPane = useEditorStore((s) => !s.panes || s.activePane === paneId);
+  const markdownMode = useEditorStore((s) => s.markdownMode);
   const state = useSyncExternalStore(
     subscribeActiveEditor,
     getActiveEditorState,
   );
   const visual = useSyncExternalStore(subscribeVisualEditor, getVisualEditor);
-  const content = useEditorStore(s => s.tabs.find(t => t.id === s.activeId)?.content ?? "");
-  const activeId = useEditorStore((s) => s.activeId);
+  const activeTab = useEditorStore((s) => s.tabs.find((tab) => tab.id === s.activeId));
+  const content = activeTab?.content ?? "";
+  const activeId = activeTab?.id ?? null;
   const session = activeId ? markdownSession(activeId, content) : null;
   const editorFontSize = useEditorStore((s) => s.tabs.find((tab) => tab.id === s.activeId)?.zoomFontSize ?? s.editorFontSize);
   const setEditorZoomFontSize = useEditorStore((s) => s.setEditorZoomFontSize);
-  const disabled = visual ? !visual.editable : !state || state.readOnly;
+  const ownVisual = focusedPane && markdownMode === "visual" && visual?.tabId === activeId ? visual : null;
+  const ownState = focusedPane && markdownMode !== "visual" && getActiveViewTabId() === activeId ? state : null;
+  const disabled = !activeTab || !!activeTab.diff || (focusedPane ? (markdownMode === "visual" ? !ownVisual?.editable : !ownState || ownState.readOnly) : false);
   const [dialog, setDialog] = useState<{
     kind: InsertKind;
     target: NonNullable<ReturnType<typeof captureEditorTarget>>;
@@ -85,28 +93,29 @@ export default function MarkdownToolbar() {
     run(() => {
       markdownHistory(command === redo);
     });
-  const selection = state?.selection.main;
-  const selected = visual?.selected ?? (
-    selection && state ? state.sliceDoc(selection.from, selection.to) : "");
-  const heading = visual?.heading ?? (state
-    ? (state.doc
-        .lineAt(state.selection.main.head)
+  const selection = ownState?.selection.main;
+  const selected = ownVisual?.selected ?? (
+    selection && ownState ? ownState.sliceDoc(selection.from, selection.to) : "");
+  const heading = ownVisual?.heading ?? (ownState
+    ? (ownState.doc
+        .lineAt(ownState.selection.main.head)
         .text.match(/^ {0,3}(#{1,6})\s/)?.[1].length ?? 0)
     : 0);
-  const marked = (marker: string) => visual ? visual.marked(marker) :
+  const marked = (marker: string) => ownVisual ? ownVisual.marked(marker) :
     !!(
       selection &&
-      state &&
+      ownState &&
       ((selected.startsWith(marker) &&
         selected.endsWith(marker) &&
         selected.length > marker.length * 2) ||
-        (state.sliceDoc(
+        (ownState.sliceDoc(
           Math.max(0, selection.from - marker.length),
           selection.from,
         ) === marker &&
-          state.sliceDoc(selection.to, selection.to + marker.length) ===
+          ownState.sliceDoc(selection.to, selection.to + marker.length) ===
             marker))
     );
+  const italicPressed = ownVisual ? ownVisual.marked("*") : marked("*") && (!marked("**") || marked("***"));
   const emphasis = (
     <>
       <Tool
@@ -120,7 +129,7 @@ export default function MarkdownToolbar() {
       <Tool
         title={t("md.italic")}
         disabled={disabled}
-        pressed={marked("*") && (!marked("**") || marked("***"))}
+        pressed={italicPressed}
         onClick={() => run(() => wrapSelection("*"))}
       >
         <FiItalic />
@@ -308,10 +317,12 @@ export default function MarkdownToolbar() {
             </Tool>
           </div>
           <div className="md-tool-group">
-            <MarkdownClipboardMenu visual={visual} />
+            <MarkdownClipboardMenu visual={ownVisual} />
             <Button className="md-toolbar-action" variant="ghost" size="icon" title={t("export.title")} onClick={() => {
+              const targetId = activeId ?? useEditorStore.getState().activeId;
+              if (targetId) flushDocument(targetId);
               const current = useEditorStore.getState();
-              const tab = current.tabs.find(tab => tab.id === current.activeId);
+              const tab = current.tabs.find(tab => tab.id === targetId);
               if (tab) setExportSnapshot({ content: tab.content, filePath: tab.filePath, theme: current.theme, documentTheme: current.markdownSettings.documentTheme, exportTemplate: current.markdownSettings.exportTemplate });
             }}><FiDownload size={14} aria-hidden="true" /></Button>
           </div>

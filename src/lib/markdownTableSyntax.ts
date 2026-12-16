@@ -5,10 +5,22 @@ export const tableListStart = /^[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+/;
 export function tableCellSource(source: string, breaks: Array<[number, number]>) {
   const ends = new Map(breaks);
   let text = ""; const offsets = [0];
+  let slashes = 0;
   for (let cursor = 0; cursor < source.length;) {
     const end = ends.get(cursor);
-    if (end !== undefined) { text += "\n"; cursor = end; }
-    else text += source[cursor++];
+    if (end !== undefined) { slashes = 0; text += "\n"; cursor = end; offsets.push(cursor); continue; }
+    const ch = source[cursor];
+    // GFM table cells unescape a backslash immediately before a pipe (even inside
+    // inline code) when preceded by an odd number of backslashes.
+    if (ch === "\\" && source[cursor + 1] === "|" && slashes % 2 === 0) {
+      slashes = 0;
+      text += "|";
+      cursor += 2;
+      offsets.push(cursor);
+      continue;
+    }
+    slashes = ch === "\\" ? slashes + 1 : 0;
+    text += source[cursor++];
     offsets.push(cursor);
   }
   const removed = new Set<number>(), spaces = new Set<number>();

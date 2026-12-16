@@ -5,8 +5,11 @@ import { documentImageRoot, resolveMarkdownImage } from "./markdownImageSettings
 
 function relativeImage(url: string, oldPath: string, newPath: string, moved?: { from: string; to: string }) {
   if (!isLocalRef(url) || isAbsolutePath(url) || /^file:/i.test(url)) return url;
-  let decoded = url;
-  try { decoded = decodeURI(url); } catch { /* Preserve malformed authored URLs. */ }
+  const suffixIndex = url.search(/[?#]/);
+  const baseUrl = suffixIndex >= 0 ? url.slice(0, suffixIndex) : url;
+  const suffix = suffixIndex >= 0 ? url.slice(suffixIndex) : "";
+  let decoded = baseUrl;
+  try { decoded = decodeURI(baseUrl); } catch { /* Preserve malformed authored URLs. */ }
   let resolved = resolveAgainst(dirname(oldPath), decoded).replace(/\\/g, "/");
   const windows = /^[a-z]:/i.test(oldPath) || /^[a-z]:/i.test(newPath) || oldPath.startsWith("\\\\") || oldPath.startsWith("//");
   const key = (value: string) => windows ? value.toLowerCase() : value;
@@ -18,10 +21,12 @@ function relativeImage(url: string, oldPath: string, newPath: string, moved?: { 
   const base = dirname(newPath).replace(/\\/g, "/");
   const same = (a: string, b: string) => windows ? a.toLowerCase() === b.toLowerCase() : a === b;
   const parts = resolved.split("/"), from = base.split("/");
-  if (!same(parts[0], from[0]) || base.startsWith("//") && (!same(parts[2], from[2]) || !same(parts[3], from[3]))) return resolved;
+  if (!same(parts[0], from[0]) || base.startsWith("//") && (!same(parts[2], from[2]) || !same(parts[3], from[3]))) return resolved + suffix;
   let common = 0;
   while (common < parts.length - 1 && common < from.length && same(parts[common], from[common])) common++;
-  return [...from.slice(common).map(() => ".."), ...parts.slice(common)].join("/");
+  const rel = [...from.slice(common).map(() => ".."), ...parts.slice(common)].join("/");
+  const encodedRel = rel.replace(/[%#\s()<>"\\?]/g, ch => encodeURIComponent(ch).replace(/\(/g, "%28").replace(/\)/g, "%29"));
+  return encodedRel + suffix;
 }
 
 function destinationToken(raw: string) {

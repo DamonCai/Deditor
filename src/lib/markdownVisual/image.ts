@@ -12,24 +12,47 @@ const escapeAttribute = (s: string) => s.replace(/[&<>"\n\r]/g, c => ({ "&": "&a
 /** Markdown omits optional titles as null; the upstream schema requires strings. */
 export const faithfulInlineImage = imageSchema.extendSchema(previous => ctx => {
   const base = previous(ctx);
-  return { ...base, parseMarkdown: { ...base.parseMarkdown,
-    runner: (state, node, type) => state.addNode(type, {
-      src: node.url, alt: node.alt ?? "", title: node.title ?? "",
-    }),
-  } };
+  return { ...base,
+    attrs: { ...base.attrs, reference: { default: null } },
+    parseMarkdown: { ...base.parseMarkdown,
+      runner: (state, node, type) => state.addNode(type, {
+        src: node.url, alt: node.alt ?? "", title: node.title ?? "", reference: node.reference ?? null,
+      }),
+    },
+    toMarkdown: { ...base.toMarkdown,
+      runner: (state, node) => {
+        const reference = node.attrs.reference;
+        if (reference && reference.href === node.attrs.src && (reference.title ?? "") === (node.attrs.title ?? "")) {
+          state.addNode("imageReference", undefined, undefined, { identifier: reference.identifier, label: reference.label, referenceType: "full", alt: node.attrs.alt ?? "" });
+        } else {
+          base.toMarkdown.runner(state, node);
+        }
+      },
+    },
+  };
 });
 
 /** A metadata change need not change the image node or its authored URL. */
 export function rootAwareImageView(original: NodeViewConstructor): NodeViewConstructor {
   return (node, view, getPos, decorations, innerDecorations) => {
     const result = original(node, view, getPos, decorations, innerDecorations);
-    const refresh = () => result.update?.(node, decorations, innerDecorations);
+    const dom = result.dom as HTMLElement;
+    const syncEditable = () => {
+      dom.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.disabled = !view.editable; });
+    };
+    const refresh = () => { result.update?.(node, decorations, innerDecorations); syncEditable(); };
     view.dom.addEventListener("deditor-image-root-change", refresh);
-    return { ...result, update(next, deco, inner) {
-      const accepted = result.update?.(next, deco, inner) ?? false;
-      if (accepted) { node = next; decorations = deco; innerDecorations = inner; }
-      return accepted;
-    }, destroy() { view.dom.removeEventListener("deditor-image-root-change", refresh); result.destroy?.(); } };
+    view.dom.addEventListener("deditor-editable-change", syncEditable);
+    syncEditable();
+    return { ...result,
+      stopEvent(event) { return isInputElement(event.target) || (result.stopEvent?.(event) ?? false); },
+      update(next, deco, inner) {
+        const accepted = result.update?.(next, deco, inner) ?? false;
+        if (accepted) { node = next; decorations = deco; innerDecorations = inner; syncEditable(); }
+        return accepted;
+      },
+      destroy() { view.dom.removeEventListener("deditor-image-root-change", refresh); view.dom.removeEventListener("deditor-editable-change", syncEditable); result.destroy?.(); },
+    };
   };
 }
 
@@ -47,12 +70,13 @@ export function sizedImages(tree: SourceNode) {
 }
 export const faithfulImage = imageBlockSchema.extendSchema(previous => ctx => {
   const base = previous(ctx);
-  return { ...base, attrs: { ...base.attrs, alt: { default: "", validate: "string" }, width: { default: null } },
-    parseDOM: [{ tag: 'img[data-type="image-block"]', getAttrs: dom => ({ src: dom.getAttribute("src") ?? "", caption: dom.getAttribute("caption") ?? "", alt: dom.getAttribute("alt") ?? "", width: Number(dom.getAttribute("width")) || null, ratio: 1 }) }],
-    parseMarkdown: { ...base.parseMarkdown, runner: (state, node, type) => state.addNode(type, { src: node.url, caption: node.title ?? "", alt: node.alt ?? "", width: node.width ?? null, ratio: 1 }) },
+  return { ...base, attrs: { ...base.attrs, alt: { default: "", validate: "string" }, width: { default: null }, reference: { default: null } },
+    parseDOM: [{ tag: 'img[data-type="image-block"]', getAttrs: dom => ({ src: dom.getAttribute("src") ?? "", caption: dom.getAttribute("caption") ?? "", alt: dom.getAttribute("alt") ?? "", width: Number(dom.getAttribute("width")) || null, ratio: 1, reference: null }) }],
+    parseMarkdown: { ...base.parseMarkdown, runner: (state, node, type) => state.addNode(type, { src: node.url, caption: node.title ?? "", alt: node.alt ?? "", width: node.width ?? null, ratio: 1, reference: node.reference ?? null }) },
     toMarkdown: { ...base.toMarkdown, runner: (state, node) => {
-      const { src, alt, caption, width } = node.attrs;
+      const { src, alt, caption, width, reference } = node.attrs;
       if (width) state.addNode("html", undefined, `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(alt)}" width="${Math.round(width)}"${caption ? ` title="${escapeAttribute(caption)}"` : ""}>`);
+      else if (reference && reference.href === src && (reference.title ?? "") === (caption ?? "")) state.openNode("paragraph").addNode("imageReference", undefined, undefined, { identifier: reference.identifier, label: reference.label, referenceType: "full", alt }).closeNode();
       else state.openNode("paragraph").addNode("image", undefined, undefined, { title: caption || null, url: src, alt }).closeNode();
     } },
   };
@@ -122,6 +146,8 @@ export function accessibleImageView(original: NodeViewConstructor, language: "zh
       if (altInput.value !== node.attrs.alt) view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, alt: altInput.value }));
     };
     altInput.onchange = commitAlt; altInput.onblur = commitAlt;
+    const flushInputs = () => { commitWidth(); commitAlt(); };
+    view.dom.addEventListener("deditor-flush-inputs", flushInputs);
     // Resizing is explicit and persisted. Hide upstream ratio-only drag handles.
     dom.classList.add("md-persisted-image");
     // The upstream caption view also writes img.alt after its asynchronous
@@ -134,6 +160,6 @@ export function accessibleImageView(original: NodeViewConstructor, language: "zh
       const accepted = result.update?.(next, deco, inner) ?? false;
       if (accepted) { node = next; decorations = deco; innerDecorations = inner; update(); }
       return accepted;
-    }, destroy() { dom.removeEventListener("input", captionInput, true); dom.removeEventListener("blur", captionInput, true); dom.removeEventListener("focusin", fieldBoundary); dom.removeEventListener("focusout", fieldBoundary); observer.disconnect(); view.dom.removeEventListener("deditor-editable-change", modeChanged); view.dom.removeEventListener("deditor-image-root-change", modeChanged); result.destroy?.(); } };
+    }, destroy() { dom.removeEventListener("input", captionInput, true); dom.removeEventListener("blur", captionInput, true); dom.removeEventListener("focusin", fieldBoundary); dom.removeEventListener("focusout", fieldBoundary); observer.disconnect(); view.dom.removeEventListener("deditor-flush-inputs", flushInputs); view.dom.removeEventListener("deditor-editable-change", modeChanged); view.dom.removeEventListener("deditor-image-root-change", modeChanged); result.destroy?.(); } };
   };
 }

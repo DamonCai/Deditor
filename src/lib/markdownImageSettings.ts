@@ -40,7 +40,7 @@ function joinImagePath(base: string, path: string) {
 
 /** Local filesystem target, without URL suffixes. Explicit file/drive/UNC paths
  * bypass website roots; /site/image.png honors typora-root-url. */
-export function resolveMarkdownImage(url: string, filePath: string | null, imageRoot: string | null = null): string | null {
+export function resolveMarkdownImage(url: string, filePath: string | null, imageRoot: string | null = null, fallbackDir: string | null = null): string | null {
   const drive = /^[a-z]:[\\/]/i.test(url), file = /^file:/i.test(url);
   if (!drive && !isLocalRef(url)) return null;
   let raw = url.replace(/[?#].*$/, "");
@@ -51,7 +51,7 @@ export function resolveMarkdownImage(url: string, filePath: string | null, image
       if (/^\/[a-z]:\//i.test(raw)) raw = raw.slice(1);
     } catch { return null; }
   }
-  const base = filePath ? dirname(filePath) || (filePath.startsWith("/") ? "/" : "") : "";
+  const base = filePath ? dirname(filePath) || (filePath.startsWith("/") ? "/" : "") : (fallbackDir ?? "");
   const siteRoot = !file && !drive && /^\/(?!\/)/.test(raw) && imageRoot !== null;
   // Decode the authored URL once. A filesystem base may itself contain literal
   // percent escapes (for example a folder named "draft%20"), so protect it.

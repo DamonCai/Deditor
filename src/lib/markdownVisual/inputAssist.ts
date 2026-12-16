@@ -34,7 +34,7 @@ export const markdownInputAssist = $prose(() => {
     const name = choices[index], type = view.state.schema.nodes.deditor_emoji;
     if (!name || !type || !prose(view)) return false;
     const tr = view.state.tr.replaceWith(from, to, type.create({name}));
-    choices = []; popup?.replaceChildren();
+    choices = []; popup?.replaceChildren(); view.dom.removeAttribute("data-md-emoji-open");
     view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from + 1))); view.focus(); return true;
   };
   return new Plugin<FormatPair | null>({
@@ -99,6 +99,22 @@ export const markdownInputAssist = $prose(() => {
         const next = view.state.doc.textBetween(to, Math.min(view.state.doc.content.size, to + 1));
         const previous = view.state.doc.textBetween(Math.max(0, from - 1), from);
         if (from === to && isFormatCharacter(text)) return openFormatPair(view, from, text);
+        if (from !== to && isFormatCharacter(text)) {
+          // Wrapping a non-empty selection with a Markdown format character must
+          // apply the actual inline format rather than inserting escaped literals.
+          const { schema } = view.state;
+          if (text === "$" && schema.nodes.math_inline) {
+            const value = view.state.doc.textBetween(from, to, " ");
+            view.dispatch(view.state.tr.replaceWith(from, to, schema.nodes.math_inline.create({ value })).scrollIntoView());
+            return true;
+          }
+          const markName: Record<string, string> = { "*": "emphasis", "_": "emphasis", "`": "inlineCode", "~": "deditor_subscript", "^": "deditor_superscript", "=": "deditor_mark" };
+          const markType = schema.marks[markName[text]];
+          if (markType) {
+            view.dispatch(view.state.tr.addMark(from, to, markType.create()).setSelection(TextSelection.create(view.state.doc, from, to)));
+            return true;
+          }
+        }
         if (from === to && /[)\]}"']/.test(text) && next === text) {
           view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, to + 1))); return true;
         }
@@ -111,7 +127,7 @@ export const markdownInputAssist = $prose(() => {
         if (view.editable && !view.composing && !event.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && event.key === "Backspace" && useEditorStore.getState().autoCloseBrackets && deleteEmptyFormatPair(view)) return true;
         if (!prose(view) || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false;
         if (choices.length) {
-          if (event.key === "Escape") { hiddenAt = `${from}:${to}`; hiddenDocument = view.state.doc; choices = []; popup?.replaceChildren(); return true; }
+          if (event.key === "Escape") { hiddenAt = `${from}:${to}`; hiddenDocument = view.state.doc; choices = []; popup?.replaceChildren(); view.dom.removeAttribute("data-md-emoji-open"); return true; }
           if (event.key === "Enter" || event.key === "Tab") return choose(view);
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             index = (index + (event.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length;
@@ -122,11 +138,18 @@ export const markdownInputAssist = $prose(() => {
           const { $from } = view.state.selection;
           const item = $from.depth > 1 ? $from.node(-1) : null;
           if (item?.type.name === "list_item" && item.attrs.checked === true && $from.parent.content.size && !($from.parent.childCount === 1 && $from.parent.firstChild?.type.name === "hardbreak")) {
-            // Split with the normal list command, then reset only the new task.
-            // The command's optional attrs apply at the end but not mid-item.
+            // Split with the normal list command, then reset only the newly created task.
+            // At parentOffset 0, the empty new item is the FIRST item before the split.
+            const atStart = $from.parentOffset === 0;
+            const prevItemPos = $from.before(-1);
             return splitListItem(item.type)(view.state, tr => {
-              const next = tr.selection.$from;
-              tr.setNodeMarkup(next.before(-1), undefined, { ...next.node(-1).attrs, checked: false });
+              if (atStart) {
+                const firstItem = tr.doc.nodeAt(prevItemPos);
+                if (firstItem?.type === item.type) tr.setNodeMarkup(prevItemPos, undefined, { ...firstItem.attrs, checked: false });
+              } else {
+                const next = tr.selection.$from;
+                tr.setNodeMarkup(next.before(-1), undefined, { ...next.node(-1).attrs, checked: false });
+              }
               view.dispatch(tr);
             });
           }
@@ -143,7 +166,7 @@ export const markdownInputAssist = $prose(() => {
       popup = document.createElement("div"); popup.className = "md-emoji-suggestions"; popup.setAttribute("role", "listbox");
       popup.setAttribute("aria-label", useEditorStore.getState().language === "zh" ? "表情候选" : "Emoji suggestions");
       view.dom.parentElement!.append(popup);
-      const clear = () => {choices = []; popup?.replaceChildren();};
+      const clear = () => {choices = []; popup?.replaceChildren(); view.dom.removeAttribute("data-md-emoji-open");};
       const update = () => {
         if (pendingText && (pendingText.doc !== view.state.doc || pendingText.from !== view.state.selection.from || pendingText.to !== view.state.selection.to)) pendingText = null;
         // Escape dismisses the current query until text changes. Position alone
@@ -159,7 +182,8 @@ export const markdownInputAssist = $prose(() => {
         const next = emojiSuggestions(match[1]);
         if (next.join() !== choices.join()) index = 0;
         choices = next; popup!.replaceChildren();
-        if (!choices.length) return;
+        if (!choices.length) { view.dom.removeAttribute("data-md-emoji-open"); return; }
+        view.dom.setAttribute("data-md-emoji-open", "true");
         const coords = view.coordsAtPos(to);
         popup!.style.left = `${Math.max(4, Math.min(coords.left, events.innerWidth - 260))}px`;
         popup!.style.top = `${Math.max(4, Math.min(coords.bottom + 4, events.innerHeight - 240))}px`;

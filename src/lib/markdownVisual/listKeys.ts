@@ -83,8 +83,19 @@ const leaveTask: Command = (state, dispatch, view) => {
 
 /** List indentation must not fall through to insertion of literal tab spaces. */
 const indentList = (reverse: boolean): Command => (state, dispatch, view) => {
-  if (view?.editable === false || view?.composing || !(state.selection instanceof TextSelection) || isInTable(state)) return false;
+  if (view?.editable === false || view?.composing || !(state.selection instanceof TextSelection)) return false;
   const { $from } = state.selection;
+  if (isInTable(state)) {
+    if (!reverse) return false;
+    // Allow toolbar/shortcut outdent on lists nested inside a table cell.
+    let hasListInCell = false;
+    for (let d = $from.depth; d > 0; d--) {
+      const name = $from.node(d).type.name;
+      if (name === "table_cell" || name === "table_header") break;
+      if (name === "list_item") { hasListInCell = true; break; }
+    }
+    if (!hasListInCell) return false;
+  }
   if ($from.parent.type.spec.code) return false;
   if (reverse && $from.depth > 1 && state.selection.$to.depth === $from.depth && $from.node(-1) === state.selection.$to.node(-1)) {
     const parent = $from.node(-1);

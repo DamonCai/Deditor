@@ -28,7 +28,7 @@ export class MarkdownSearch {
     const key = JSON.stringify([query, !!options.caseSensitive, !!options.wholeWord, !!options.regex]);
     if (key !== this.key) {
       this.key = key; this.error = false; this.pattern = null;
-      try { this.pattern = query ? new RegExp(options.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "gu" : "giu") : null; }
+      try { this.pattern = query ? new RegExp(options.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), options.caseSensitive ? "gmu" : "gimu") : null; }
       catch { this.error = true; }
       this.blocks = new WeakMap();
     }
@@ -43,7 +43,7 @@ export class MarkdownSearch {
         let text = "";
         const positions: number[] = [];
         node.descendants((child, offset) => {
-          const value = child.isText ? child.text! : child.isLeaf ? "\ufffc" : "";
+          const value = child.isText ? child.text! : child.type.name === "hardbreak" ? "\n" : child.isLeaf ? "\ufffc" : "";
           text += value;
           for (let index = 0; index < value.length; index++) positions.push(offset + index);
         });
@@ -54,8 +54,11 @@ export class MarkdownSearch {
           if (!match[0].length || match[0].includes("\ufffc")) continue;
           const index = match.index!, end = index + match[0].length;
           if (options.wholeWord) {
+            const chars = Array.from(match[0]);
+            const first = chars[0] ?? "", last = chars.at(-1) ?? "";
+            const before = Array.from(text.slice(Math.max(0, index - 2), index)).at(-1) ?? "";
             const after = Array.from(text.slice(end, end + 2))[0] ?? "";
-            if (word(Array.from(text.slice(Math.max(0, index - 2), index)).at(-1) ?? "") || word(after)) continue;
+            if ((word(first) && word(before)) || (word(last) && word(after))) continue;
           }
           matches.push({ from: positions[index], to: positions[end - 1] + 1,
             ...(options.regex ? {text: match[0], captures: match.slice(1), groups: match.groups} : {}) });

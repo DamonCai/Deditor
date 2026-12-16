@@ -26,6 +26,16 @@ export function installLinkSelection(ctx: Ctx, view: EditorView, boundary: () =>
   };
   host.addEventListener("keydown", captureConfirmation, true);
   host.addEventListener("pointerdown", captureConfirmation, true);
+  // LinkEditTooltip attaches its outside-click listener to host document.
+  // Forward outside pointerdowns inside isolated frames so clicking margins,
+  // outline, or NodeSelection blocks closes the popup cleanly.
+  const owner = view.dom.ownerDocument;
+  const dismissInFrame = (event: Event) => {
+    if (state.get().mode !== "edit") return;
+    if (isDomElement(event.target) && event.target.closest(".milkdown-link-edit")) return;
+    document.dispatchEvent(new Event("pointerdown"));
+  };
+  if (owner !== document) owner.addEventListener("pointerdown", dismissInFrame, true);
   const editLink: typeof api.editLink = (...args) => {
     saved = { bookmark: view.state.selection.getBookmark(), doc: view.state.doc, mark: args[0], from: args[1], to: args[2] };
     boundary();
@@ -55,10 +65,14 @@ export function installLinkSelection(ctx: Ctx, view: EditorView, boundary: () =>
   };
   state.on(changed);
   return () => {
+    if (disposed) return;
     disposed = true; saved = null;
     host.removeEventListener("keydown", captureConfirmation, true);
     host.removeEventListener("pointerdown", captureConfirmation, true);
+    if (owner !== document) owner.removeEventListener("pointerdown", dismissInFrame, true);
     state.off(changed);
-    if (ctx.get(linkTooltipAPI.key).editLink === editLink) ctx.update(linkTooltipAPI.key, current => ({ ...current, editLink: api.editLink }));
+    if (ctx.isInjected(linkTooltipAPI.key) && ctx.get(linkTooltipAPI.key).editLink === editLink) {
+      ctx.update(linkTooltipAPI.key, current => ({ ...current, editLink: api.editLink }));
+    }
   };
 }

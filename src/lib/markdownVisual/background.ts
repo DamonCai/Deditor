@@ -20,12 +20,24 @@ export function withBackground(base: NodeSchema): NodeSchema {
     } },
     toMarkdown: { ...base.toMarkdown, runner(state, node) {
       const color = validBackground(node.attrs.background);
-      if (!color) { base.toMarkdown.runner(state, node); return; }
-      state.openNode(node.type.name, undefined, node.type.name === "heading" ? { depth: node.attrs.level } : undefined);
-      state.addNode("html", undefined, backgroundMarker(color));
-      const terminalBreak = node.lastChild?.type.name === "hardbreak" && !node.lastChild.attrs.isInline;
-      state.next(terminalBreak ? node.content.cut(0, node.content.size - 1) : node.content);
-      if (terminalBreak) state.addNode("html", undefined, "<br>");
+      const isHeading = node.type.name === "heading";
+      let headingHasBreak = false;
+      if (isHeading) node.forEach(child => { if (child.type.name === "hardbreak" && !child.attrs.isInline) headingHasBreak = true; });
+      if (!color && !headingHasBreak) { base.toMarkdown.runner(state, node); return; }
+      state.openNode(node.type.name, undefined, isHeading ? { depth: node.attrs.level } : undefined);
+      if (color) state.addNode("html", undefined, backgroundMarker(color));
+      if (isHeading && headingHasBreak) {
+        // ATX headings cannot contain literal line breaks; emit <br> so
+        // breaks inside headings (including H3-H6 and trailing <br>) survive round-trip.
+        node.forEach(child => {
+          if (child.type.name === "hardbreak" && !child.attrs.isInline) state.addNode("html", undefined, "<br>");
+          else state.next(child);
+        });
+      } else {
+        const terminalBreak = node.lastChild?.type.name === "hardbreak" && !node.lastChild.attrs.isInline;
+        state.next(terminalBreak ? node.content.cut(0, node.content.size - 1) : node.content);
+        if (terminalBreak) state.addNode("html", undefined, "<br>");
+      }
       state.closeNode();
     } },
   };

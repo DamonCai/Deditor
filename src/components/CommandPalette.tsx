@@ -37,9 +37,9 @@ export default function CommandPalette({ open, onClose }: Props) {
   }, [open]);
 
   const allLabels = useMemo(
-    () => COMMANDS.map((c) => ({ command: c, label: t(c.labelKey) })),
-    // re-resolve labels when language changes
-    [t],
+    () => COMMANDS.filter((c) => !c.when || c.when()).map((c) => ({ command: c, label: t(c.labelKey) })),
+    // re-resolve labels when language or open state changes
+    [t, open],
   );
 
   const results: Ranked[] = useMemo(() => {

@@ -1,5 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { observeEditorFrameDocuments } from "../../lib/editorFrame";
+import { appViewportOffset, isDomElement, isDomNode } from "../../lib/markdownVisual/dom";
 
 /** One overlay for HTML controls and SVG indicators, with no native title delay.
  * Delegation keeps large mind maps free of per-icon state and listeners. */
@@ -13,38 +15,46 @@ export default function Tooltip() {
     const show = (event: Event) => {
       const pointer = event as PointerEvent;
       if (pointer.pointerType === "touch" || pointer.buttons || (event.type === "focusin" && !keyboard)) return;
-      const element = event.target instanceof Element
+      const element = isDomElement(event.target)
         ? event.target.closest("[data-tooltip]") : null;
       setTarget(element?.getAttribute("data-tooltip") ? element : null);
     };
     const leave = (event: PointerEvent | FocusEvent) => {
-      const element = event.target instanceof Element
+      const element = isDomElement(event.target)
         ? event.target.closest("[data-tooltip]") : null;
-      if (element && event.relatedTarget instanceof Node && element.contains(event.relatedTarget)) return;
+      if (element && isDomNode(event.relatedTarget) && element.contains(event.relatedTarget)) return;
       setTarget(null);
     };
     const hide = () => setTarget(null);
     const pointerDown = () => { keyboard = false; hide(); };
     const keyDown = () => { keyboard = true; hide(); };
-    document.addEventListener("pointerover", show, true);
-    document.addEventListener("pointerout", leave, true);
-    document.addEventListener("focusin", show, true);
-    document.addEventListener("focusout", leave, true);
-    document.addEventListener("pointerdown", pointerDown, true);
-    document.addEventListener("keydown", keyDown, true);
-    document.addEventListener("scroll", hide, true);
-    document.addEventListener("wheel", hide, { passive: true });
+    const attach = (doc: Document) => {
+      doc.addEventListener("pointerover", show, true);
+      doc.addEventListener("pointerout", leave, true);
+      doc.addEventListener("focusin", show, true);
+      doc.addEventListener("focusout", leave, true);
+      doc.addEventListener("pointerdown", pointerDown, true);
+      doc.addEventListener("keydown", keyDown, true);
+      doc.addEventListener("scroll", hide, true);
+      doc.addEventListener("wheel", hide, { passive: true });
+      return () => {
+        doc.removeEventListener("pointerover", show, true);
+        doc.removeEventListener("pointerout", leave, true);
+        doc.removeEventListener("focusin", show, true);
+        doc.removeEventListener("focusout", leave, true);
+        doc.removeEventListener("pointerdown", pointerDown, true);
+        doc.removeEventListener("keydown", keyDown, true);
+        doc.removeEventListener("scroll", hide, true);
+        doc.removeEventListener("wheel", hide);
+      };
+    };
+    const stopHost = attach(document);
+    const stopFrames = observeEditorFrameDocuments((doc) => attach(doc));
     window.addEventListener("blur", hide);
     window.addEventListener("resize", hide);
     return () => {
-      document.removeEventListener("pointerover", show, true);
-      document.removeEventListener("pointerout", leave, true);
-      document.removeEventListener("focusin", show, true);
-      document.removeEventListener("focusout", leave, true);
-      document.removeEventListener("pointerdown", pointerDown, true);
-      document.removeEventListener("keydown", keyDown, true);
-      document.removeEventListener("scroll", hide, true);
-      document.removeEventListener("wheel", hide);
+      stopHost();
+      stopFrames();
       window.removeEventListener("blur", hide);
       window.removeEventListener("resize", hide);
     };
@@ -54,10 +64,14 @@ export default function Tooltip() {
     const tooltip = panel.current;
     if (!target || !tooltip) return;
     const anchor = target.getBoundingClientRect();
+    const offset = appViewportOffset(target);
+    const left = anchor.left + offset.x;
+    const top = anchor.top + offset.y;
+    const bottom = anchor.bottom + offset.y;
     const box = tooltip.getBoundingClientRect();
-    tooltip.style.left = `${Math.max(8, Math.min(anchor.left + (anchor.width - box.width) / 2, window.innerWidth - box.width - 8))}px`;
-    tooltip.style.top = `${Math.max(8, anchor.bottom + 6 + box.height <= window.innerHeight - 8
-      ? anchor.bottom + 6 : anchor.top - box.height - 6)}px`;
+    tooltip.style.left = `${Math.max(8, Math.min(left + (anchor.width - box.width) / 2, window.innerWidth - box.width - 8))}px`;
+    tooltip.style.top = `${Math.max(8, bottom + 6 + box.height <= window.innerHeight - 8
+      ? bottom + 6 : top - box.height - 6)}px`;
     const description = target.getAttribute("aria-describedby");
     target.setAttribute("aria-describedby", [description, id].filter(Boolean).join(" "));
     // A keyboard command or an async document update can remove the hovered icon.
@@ -66,7 +80,8 @@ export default function Tooltip() {
         target.getAttribute("data-tooltip") !== tooltip.textContent)
         setTarget(null);
     });
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true,
+    const observeRoot = target.ownerDocument?.body ?? document.body;
+    observer.observe(observeRoot, { childList: true, subtree: true, attributes: true,
       attributeFilter: ["hidden", "aria-hidden", "style", "class", "data-tooltip"] });
     return () => {
       observer.disconnect();

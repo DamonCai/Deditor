@@ -18,11 +18,29 @@ interface ParsedRow {
   alignments?: ("l" | "c" | "r")[];
 }
 
+function splitUnescapedPipes(body: string): string[] {
+  const cells: string[] = [];
+  let cur = "", slashes = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "|" && slashes % 2 === 0) {
+      cells.push(cur.trim());
+      cur = "";
+      slashes = 0;
+      continue;
+    }
+    slashes = ch === "\\" ? slashes + 1 : 0;
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
 function parseRow(text: string): ParsedRow | null {
   let body = text.trim();
   if (body.startsWith("|")) body = body.slice(1);
-  if (body.endsWith("|")) body = body.slice(0, -1);
-  const cells = body.split("|").map((c) => c.trim());
+  if (body.endsWith("|") && !/(?:^|[^\\])(?:\\\\)*\\\|$/.test(body)) body = body.slice(0, -1);
+  const cells = splitUnescapedPipes(body);
   const sepCells = cells.map((c) => /^(:?-+:?)$/.test(c));
   if (sepCells.length > 0 && sepCells.every(Boolean)) {
     const alignments = cells.map<"l" | "c" | "r">((c) => {
@@ -76,13 +94,39 @@ interface TableRange {
   toLine: number;
 }
 
+function isInsideFencedCode(state: EditorState, lineNumber: number): boolean {
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLen = 0;
+  for (let n = 1; n < lineNumber; n++) {
+    const text = state.doc.line(n).text;
+    if (!fenceChar) {
+      const m = text.match(/^ {0,3}(`{3,}|~{3,})/);
+      if (m && (m[1][0] === "~" || !text.slice(m[0].length).includes("`"))) {
+        fenceChar = m[1][0] as "`" | "~";
+        fenceLen = m[1].length;
+      }
+    } else {
+      const close = fenceChar === "`" ? text.match(/^ {0,3}(`{3,})[ \t]*$/) : text.match(/^ {0,3}(~{3,})[ \t]*$/);
+      if (close && close[1].length >= fenceLen) { fenceChar = null; fenceLen = 0; }
+    }
+  }
+  return fenceChar !== null;
+}
+
 function findTableRange(state: EditorState, lineNumber: number): TableRange | null {
-  if (!isTableLine(state.doc.line(lineNumber).text)) return null;
+  if (!isTableLine(state.doc.line(lineNumber).text) || isInsideFencedCode(state, lineNumber)) return null;
   let from = lineNumber;
   while (from > 1 && isTableLine(state.doc.line(from - 1).text)) from--;
   let to = lineNumber;
   while (to < state.doc.lines && isTableLine(state.doc.line(to + 1).text)) to++;
   if (from === to) return null;
+  // Require a GFM separator row so arbitrary lines containing `|` (e.g. shell
+  // pipes or boolean `||`) are never hijacked as table rows.
+  let hasSeparator = false;
+  for (let n = from; n <= to; n++) {
+    if (parseRow(state.doc.line(n).text)?.isSeparator) { hasSeparator = true; break; }
+  }
+  if (!hasSeparator) return null;
   return { fromLine: from, toLine: to };
 }
 
@@ -155,7 +199,7 @@ export function tableNextCell(view: EditorView): boolean {
   const { from, to } = state.selection.main;
   if (from !== to) return false;
   const line = state.doc.lineAt(from);
-  if (!isTableLine(line.text)) return false;
+  if (!findTableRange(state, line.number)) return false;
 
   const offsetInLine = from - line.from;
   const text = line.text;
@@ -210,7 +254,7 @@ export function tablePrevCell(view: EditorView): boolean {
   const { from, to } = state.selection.main;
   if (from !== to) return false;
   const line = state.doc.lineAt(from);
-  if (!isTableLine(line.text)) return false;
+  if (!findTableRange(state, line.number)) return false;
 
   const offsetInLine = from - line.from;
   const text = line.text;

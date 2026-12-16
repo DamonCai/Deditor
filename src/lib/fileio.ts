@@ -11,6 +11,7 @@ import { notifyRefresh } from "./treeRefresh";
 import { tStatic } from "./i18n";
 import { isMarkdown, isImageFile, isPdfFile, isAudioFile, isVideoFile, isHexFile, isXmindFile, isBinaryRenderable } from "./lang";
 import { formatBuffer } from "./format";
+import { markdownSession } from "./markdownSession";
 
 const MD_FILTER = [
   { name: "Markdown", extensions: ["md", "markdown", "mdx"] },
@@ -317,6 +318,10 @@ async function maybeFormat(content: string, path: string, binary: boolean): Prom
 
 /** Mark exactly the bytes written, preserving edits made while IPC was pending. */
 function finishSave(snapshot: Tab, path: string, written: string): boolean {
+  const existing = useEditorStore.getState().tabs.find((tab) => tab.id === snapshot.id && tab.filePath === snapshot.filePath);
+  if (existing && existing.content === snapshot.content && written !== snapshot.content && isMarkdown(path)) {
+    markdownSession(snapshot.id, snapshot.content).commit(written, "command");
+  }
   useEditorStore.setState((state) => ({
     tabs: state.tabs.map((tab) => {
       if (tab.id !== snapshot.id || tab.filePath !== snapshot.filePath) return tab;
@@ -384,8 +389,9 @@ async function saveTab(id: string, saveAs = false, automatic = false): Promise<b
     // A tab may have closed or been renamed while the native dialog was open.
     if (!useEditorStore.getState().tabs.some((t) => t.id === id && t.filePath === snapshot.filePath)) return false;
     try {
-      const content = snapshot.filePath && target !== snapshot.filePath && isMarkdown(snapshot.filePath) && isMarkdown(target) && useEditorStore.getState().markdownSettings.preserveImageTargets
-        ? (await import("./markdownImagePaths")).rebaseMarkdownImages(snapshot.content, snapshot.filePath, target) : snapshot.content;
+      const oldImageBase = snapshot.filePath ?? (useEditorStore.getState().workspaces[0] ? `${useEditorStore.getState().workspaces[0].replace(/[\\/]+$/, "")}/untitled.md` : null);
+      const content = oldImageBase && target !== oldImageBase && isMarkdown(snapshot.filePath) && isMarkdown(target) && useEditorStore.getState().markdownSettings.preserveImageTargets
+        ? (await import("./markdownImagePaths")).rebaseMarkdownImages(snapshot.content, oldImageBase, target) : snapshot.content;
       const formatted = await maybeFormat(content, target, binary);
       // Formatting and image-path loading yield to edits, reloads and closes.
       // Recheck immediately before issuing I/O so a stale automatic save cannot
@@ -396,7 +402,7 @@ async function saveTab(id: string, saveAs = false, automatic = false): Promise<b
           current.externalChange !== snapshot.externalChange ||
           (automatic && (current.content !== snapshot.content || current.missingOnDisk))) return false;
       if (!chooseTarget && current.missingOnDisk) return false;
-      if (target !== snapshot.filePath || formatted !== snapshot.savedContent) {
+      if (target !== snapshot.filePath || formatted !== snapshot.savedContent || snapshot.externalChange != null) {
         await writeTabContent(target, formatted, binary);
       }
       const clean = finishSave(snapshot, target, formatted);

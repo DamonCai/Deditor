@@ -3,16 +3,21 @@ import type MarkdownIt from "markdown-it";
 /** Document-level syntax shared by live preview, preserved blocks and exports. */
 export function markdownExtensions(md: MarkdownIt) {
   md.block.ruler.before("hr", "deditor_frontmatter", (state, start, end, silent) => {
-    if (start !== 0 || state.src.slice(state.bMarks[start], state.eMarks[start]).trim() !== "---") return false;
+    if (start !== 0) return false;
+    const first = state.src.slice(state.bMarks[start], state.eMarks[start]);
+    const kind = /^---\s*$/.test(first) ? "YAML" : /^\+\+\+\s*$/.test(first) ? "TOML" : null;
+    if (!kind) return false;
+    const closeRe = kind === "YAML" ? /^(?:---|\.\.\.)\s*$/ : /^\+\+\+\s*$/;
     let close = start + 1;
-    while (close < end && !/^(---|\.\.\.)\s*$/.test(state.src.slice(state.bMarks[close], state.eMarks[close]))) close++;
+    while (close < end && !closeRe.test(state.src.slice(state.bMarks[close], state.eMarks[close]))) close++;
     if (close === end) return false;
     if (silent) return true;
     const token = state.push("deditor_frontmatter", "", 0); token.block = true; token.map = [start, close + 1];
+    token.info = kind;
     token.content = state.src.slice(state.bMarks[start + 1], state.bMarks[close]).trimEnd();
     state.line = close + 1; return true;
   });
-  md.renderer.rules.deditor_frontmatter = (tokens, i) => `<details class="md-frontmatter" data-line="1"><summary>YAML</summary><pre><code>${md.utils.escapeHtml(tokens[i].content)}</code></pre></details>\n`;
+  md.renderer.rules.deditor_frontmatter = (tokens, i) => `<details class="md-frontmatter" data-line="1"><summary>${tokens[i].info || "YAML"}</summary><pre><code>${md.utils.escapeHtml(tokens[i].content)}</code></pre></details>\n`;
   md.block.ruler.before("paragraph", "deditor_toc", (state, start, _end, silent) => {
     if (!/^\[(?:toc|\[toc\])\]\s*$/i.test(state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]))) return false;
     if (silent) return true;

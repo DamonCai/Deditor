@@ -36,12 +36,22 @@ export function installTableDrop(view: EditorView) {
   };
   let generation = 0;
   const hide = (wrapper: HTMLElement) => wrapper.querySelectorAll<HTMLElement>('.drag-preview, .line-handle').forEach(element => { element.dataset.show = 'false'; });
+  const events = editorWindow(view.dom);
+  const isolated = events !== window;
   const clear = () => {
     const drag = pending; pending = undefined;
     if (!drag) return;
     hide(drag.wrapper);
+    if (isolated) window.dispatchEvent(new Event('dragend'));
     const ticket = generation;
     requestAnimationFrame(() => { if (generation === ticket && !pending) hide(drag.wrapper); });
+  };
+  // Milkdown's TableBlock binds dragover/dragend to host window. Inside an
+  // isolated visual frame, forward iframe coordinates so the preview and line
+  // indicator track the pointer smoothly and clean up on dragend.
+  const relayDragOver = (event: DragEvent) => {
+    if (!pending || !isolated) return;
+    window.dispatchEvent(new MouseEvent('dragover', { clientX: event.clientX, clientY: event.clientY }));
   };
   const drop = (event: DragEvent) => {
     const drag = pending;
@@ -73,11 +83,12 @@ export function installTableDrop(view: EditorView) {
     view.focus();
   };
   view.dom.addEventListener('dragstart', start, true);
-  const events = editorWindow(view.dom);
+  if (isolated) events.addEventListener('dragover', relayDragOver, true);
   events.addEventListener('drop', drop, true);
   events.addEventListener('dragend', clear, true);
   return () => {
     view.dom.removeEventListener('dragstart', start, true);
+    if (isolated) events.removeEventListener('dragover', relayDragOver, true);
     events.removeEventListener('drop', drop, true);
     events.removeEventListener('dragend', clear, true);
   };

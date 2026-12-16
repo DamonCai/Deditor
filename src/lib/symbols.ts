@@ -15,7 +15,7 @@ export interface Symbol {
   kind: string;
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.+?)\s*$/;
+const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*$/;
 const JS_RE =
   /^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?(function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)/;
 const PY_RE = /^\s*(def|class|async\s+def)\s+([A-Za-z_][\w]*)/;
@@ -35,9 +35,32 @@ export function extractSymbols(filePath: string | null, text: string): Symbol[] 
   const lines = text.split(/\r?\n/);
   const out: Symbol[] = [];
 
-  if (e === "md" || e === "markdown" || e === "mdx") {
-    for (let i = 0; i < lines.length; i++) {
-      const m = lines[i].match(HEADING_RE);
+  if (!filePath || e === "md" || e === "markdown" || e === "mdx") {
+    let i = 0;
+    // Skip leading YAML (---) or TOML (+++) frontmatter.
+    if (lines.length > 1 && /^(?:---|\+\+\+)\s*$/.test(lines[0])) {
+      const closeRe = lines[0].startsWith("+") ? /^\+\+\+\s*$/ : /^(?:---|\.\.\.)\s*$/;
+      for (let j = 1; j < lines.length; j++) {
+        if (closeRe.test(lines[j])) { i = j + 1; break; }
+      }
+    }
+    let fenceChar: "`" | "~" | null = null;
+    let fenceLen = 0;
+    for (; i < lines.length; i++) {
+      const line = lines[i];
+      if (!fenceChar) {
+        const open = line.match(/^ {0,3}(`{3,}|~{3,})/);
+        if (open && (open[1][0] === "~" || !line.slice(open[0].length).includes("`"))) {
+          fenceChar = open[1][0] as "`" | "~";
+          fenceLen = open[1].length;
+          continue;
+        }
+      } else {
+        const close = fenceChar === "`" ? line.match(/^ {0,3}(`{3,})[ \t]*$/) : line.match(/^ {0,3}(~{3,})[ \t]*$/);
+        if (close && close[1].length >= fenceLen) { fenceChar = null; fenceLen = 0; }
+        continue;
+      }
+      const m = line.match(HEADING_RE);
       if (m) {
         out.push({
           name: m[2],

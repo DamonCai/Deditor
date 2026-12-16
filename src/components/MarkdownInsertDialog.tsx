@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useEditorStore } from "../store/editor";
 import { useT } from "../lib/i18n";
 import { useModalFocus } from "../lib/useModalFocus";
 import {
@@ -29,7 +30,7 @@ export default function MarkdownInsertDialog({
       t(kind === "image" ? "md.imageDefaultAlt" : "md.linkDefaultText"),
   );
   const [url, setUrl] = useState("");
-  const [language, setLanguage] = useState("");
+  const [language, setLanguage] = useState(() => useEditorStore.getState().markdownSettings.defaultCodeLanguage);
   const [columns, setColumns] = useState(2);
   const [rows, setRows] = useState(3);
   const [error, setError] = useState("");

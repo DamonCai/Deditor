@@ -5,6 +5,7 @@ import { search, searchKeymap, openSearchPanel, getSearchQuery, setSearchQuery, 
 import { islandDark } from "../lib/islandDarkTheme";
 import { islandLight } from "../lib/islandLightTheme";
 import { tStatic } from "../lib/i18n";
+import { isInputElement } from "../lib/markdownVisual/dom";
 
 interface SearchPanelState {
   query: string; replacement: string; caseSensitive: boolean; regex: boolean; wholeWord: boolean;
@@ -75,7 +76,7 @@ export default function SearchPanel(props: Props) {
     const onKey = (event: KeyboardEvent) => {
       if (event.isComposing || event.keyCode === 229) { event.stopPropagation(); return; }
       if (event.key === "Escape") run("close", event);
-      else if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type !== "checkbox")
+      else if (event.key === "Enter" && isInputElement(event.target) && event.target.type !== "checkbox")
         run(event.target.name === "replace" ? "replace" : event.shiftKey ? "previous" : "next", event);
       else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "g") run(event.shiftKey ? "previous" : "next", event);
     };
@@ -88,7 +89,8 @@ export default function SearchPanel(props: Props) {
     if (previousFocus) (field(previousFocus) ?? field("search"))?.focus({preventScroll: true});
     else if (previousActive?.isConnected) previousActive.focus({preventScroll: true});
     return () => {
-      restoreFocus.current = panel.contains(document.activeElement) ? (document.activeElement as HTMLInputElement).name || "search" : null;
+      const activeEl = panel.ownerDocument.activeElement;
+      restoreFocus.current = panel.contains(activeEl) ? (activeEl as HTMLInputElement).name || "search" : null;
       panel.removeEventListener("click", onClick, true); panel.removeEventListener("keydown", onKey, true); panel.removeEventListener("input", commit);
       current.current.searchRef.current = null; current.current.replaceRef.current = null; panelView.current = null; view.destroy();
     };

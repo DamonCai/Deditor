@@ -100,8 +100,16 @@ export function useFileWatch(): void {
         if (cur.missingOnDisk) useEditorStore.setState(state => ({ tabs: state.tabs.map(t =>
           t.id === cur.id ? { ...t, missingOnDisk: false } : t,
         ) }));
-        if (fresh === cur.content) continue;
-        if (fresh === cur.savedContent) continue;
+        if (fresh === cur.content || fresh === cur.savedContent) {
+          if (cur.externalChange != null) {
+            useEditorStore.setState({
+              tabs: useEditorStore.getState().tabs.map((t) =>
+                t.id === cur.id ? { ...t, externalChange: undefined } : t,
+              ),
+            });
+          }
+          continue;
+        }
 
         if (cur.content === cur.savedContent) {
           useEditorStore.setState({

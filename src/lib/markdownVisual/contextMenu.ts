@@ -65,19 +65,28 @@ export const markdownContextMenu = (tabId: string, enabled: () => boolean) => $p
       action('editor.cut', () => copy(true), readonly || empty);
       action('editor.copy', () => copy(), empty);
       action('editor.paste', async () => {
-        let text = '', html = '';
+        let text = '', html = '', imageFile: File | null = null;
         if (!cm && navigator.clipboard.read) {
           const items = await navigator.clipboard.read();
           for (const item of items) {
             if (item.types.includes('text/plain')) text = await (await item.getType('text/plain')).text();
             if (item.types.includes('text/html')) html = await (await item.getType('text/html')).text();
-            if (text || html) break;
+            const imageType = item.types.find(type => type.startsWith('image/'));
+            if (imageType && !text && !html) {
+              const blob = await item.getType(imageType);
+              imageFile = new File([blob], `paste.${imageType.split('/')[1]?.replace(/[^a-z0-9]/gi, '') || 'png'}`, { type: imageType });
+            }
+            if (text || html || imageFile) break;
           }
         } else text = await navigator.clipboard.readText();
         if (!guard()) return; focus();
         if (cm && text) cm.dispatch({ changes: { from: cmState!.selection.main.from, to: cmState!.selection.main.to, insert: text }, selection: { anchor: cmState!.selection.main.from + text.length }, userEvent: 'input.paste' });
-        else if (html) view.pasteHTML(html);
-        else if (text) insertPlainText(view, text, value => ctx.get(parserCtx)(normalizeMarkdownFences(value)));
+        else if (imageFile) {
+          const dt = { items: [{ type: imageFile.type, getAsFile: () => imageFile }], files: [imageFile], getData: () => '' } as unknown as DataTransfer;
+          view.someProp('handlePaste', handler => handler(view, { clipboardData: dt, preventDefault() {}, stopPropagation() {} } as ClipboardEvent, undefined as never));
+        } else if (html && !(text && /<meta\s+charset=['"]utf-8['"]>\s*<div\s+style="[^"]*font-family:/i.test(html))) {
+          view.pasteHTML(html);
+        } else if (text) insertPlainText(view, text, value => ctx.get(parserCtx)(normalizeMarkdownFences(value)));
       }, readonly);
       separator();
       action('editor.selectAll', () => {

@@ -5,6 +5,7 @@ import { FiBox, FiCalendar, FiCheckCircle, FiChevronDown, FiClock, FiCode,
   FiServer, FiShuffle, FiUser } from "react-icons/fi";
 import type { IconType } from "react-icons";
 import { captureEditorTarget, insertBlock } from "../lib/editorBridge";
+import { observeEditorFrameDocuments } from "../lib/editorFrame";
 import { DIAGRAM_TEMPLATES, diagramBlock, type DiagramFamily, type DiagramTemplate } from "../lib/diagramTemplates";
 import { useT } from "../lib/i18n";
 import { Button } from "./ui/Button";
@@ -64,10 +65,25 @@ export default function MarkdownDiagramPicker({ family, disabled }: {
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside);
     document.addEventListener("scroll", scroll, true);
+    const dismiss = () => close();
+    const stopFrames = observeEditorFrameDocuments((doc) => {
+      const esc = (event: KeyboardEvent) => { if (event.key === "Escape") close(); };
+      doc.addEventListener("pointerdown", dismiss, true);
+      doc.addEventListener("focusin", dismiss);
+      doc.addEventListener("scroll", dismiss, true);
+      doc.addEventListener("keydown", esc);
+      return () => {
+        doc.removeEventListener("pointerdown", dismiss, true);
+        doc.removeEventListener("focusin", dismiss);
+        doc.removeEventListener("scroll", dismiss, true);
+        doc.removeEventListener("keydown", esc);
+      };
+    });
     return () => {
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("focusin", outside);
       document.removeEventListener("scroll", scroll, true);
+      stopFrames();
     };
   }, [target]);
   const insert = (template: DiagramTemplate) => {

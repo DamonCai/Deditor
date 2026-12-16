@@ -13,6 +13,7 @@ import { Button } from "./ui/Button";
 import { useT } from "../lib/i18n";
 import { collectMarkdownImages, type ImageTransfer } from "../lib/markdownImageCollect";
 import { documentImageDirectory } from "../lib/markdownImageSettings";
+import { observeEditorFrameDocuments } from "../lib/editorFrame";
 export default function MarkdownWritingSettings() {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [dictionary, setDictionary] = useState<{tabId:string|null;word:string}|null>(null);
@@ -22,8 +23,14 @@ export default function MarkdownWritingSettings() {
     if (!open) return;
     const close = (event: PointerEvent) => { if (!host.current?.contains(event.target as Node)) setOpen(false); };
     const hide = () => setOpen(false);
-    document.addEventListener("pointerdown", close); window.addEventListener("resize", hide);
-    return () => { document.removeEventListener("pointerdown", close); window.removeEventListener("resize", hide); };
+    const esc = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", close); window.addEventListener("resize", hide); document.addEventListener("keydown", esc);
+    const stopFrames = observeEditorFrameDocuments((doc) => {
+      doc.addEventListener("pointerdown", hide);
+      doc.addEventListener("keydown", esc);
+      return () => { doc.removeEventListener("pointerdown", hide); doc.removeEventListener("keydown", esc); };
+    });
+    return () => { document.removeEventListener("pointerdown", close); window.removeEventListener("resize", hide); document.removeEventListener("keydown", esc); stopFrames(); };
   }, [open]);
   const settings = useEditorStore(s => s.markdownSettings), language = useEditorStore(s => s.language);
   const t = markdownLabels[language];

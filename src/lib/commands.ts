@@ -37,6 +37,8 @@ export interface Command {
   shortcut?: string;
   /** Group heading for the palette list. */
   group: "file" | "view" | "nav" | "editor";
+  /** Optional predicate to hide commands inapplicable to the active editor mode. */
+  when?: () => boolean;
   run: () => void | Promise<void>;
 }
 
@@ -45,6 +47,38 @@ function runOnEditor(cmd: (v: import("@codemirror/view").EditorView) => boolean)
   if (!view) return;
   cmd(view);
   view.focus();
+}
+
+export async function formatActiveDocument(): Promise<void> {
+  const view = getActiveView(), visual = getVisualEditor();
+  if (!view && !visual?.editable) return;
+  const { tabs, activeId, setContent } = useEditorStore.getState();
+  const active = tabs.find((t) => t.id === activeId);
+  if (!active || active.diff || !active.filePath) return;
+  try {
+    const text = active.content;
+    const crlf = text.includes("\r\n");
+    const formattedRaw = await formatBuffer(text, active.filePath);
+    if (formattedRaw == null) return;
+    const formatted = crlf && !formattedRaw.includes("\r\n") ? formattedRaw.replace(/\n/g, "\r\n") : formattedRaw;
+    if (formatted === text) return;
+    const current = useEditorStore.getState();
+    if (current.activeId !== active.id || current.tabs.find(t => t.id === active.id)?.content !== text) return;
+    setContent(formatted, active.id, "command");
+    // Replace the editor's doc in-place so cursor lands at the start (cleanest
+    // safe spot — Prettier may have reflowed every line below the cursor).
+    if (view) {
+      const lfFormatted = formatted.includes("\r") ? formatted.replace(/\r\n?/g, "\n") : formatted;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: lfFormatted },
+        selection: { anchor: 0 },
+      });
+    }
+    if (visual) visual.focus(); else view?.focus();
+    logInfo(`formatDocument: rewrote ${active.filePath}`);
+  } catch (e) {
+    logError("formatDocument failed", e);
+  }
 }
 
 export const COMMANDS: Command[] = [
@@ -146,12 +180,13 @@ export const COMMANDS: Command[] = [
   },
 
   // Editor (text manipulation — bound by CodeMirror keymap, surfaced here so
-  // they're discoverable in the palette).
+  // they're discoverable in the palette when a source view is active).
   {
     id: "cmd.editor.toggleComment",
     labelKey: "cmd.editor.toggleComment",
     shortcut: "Cmd/Ctrl+/",
     group: "editor",
+    when: () => !!getActiveView(),
     run: () => runOnEditor(toggleComment),
   },
   {
@@ -159,6 +194,7 @@ export const COMMANDS: Command[] = [
     labelKey: "cmd.editor.moveLineUp",
     shortcut: "Alt+↑",
     group: "editor",
+    when: () => !!getActiveView(),
     run: () => runOnEditor(moveLineUp),
   },
   {
@@ -166,6 +202,7 @@ export const COMMANDS: Command[] = [
     labelKey: "cmd.editor.moveLineDown",
     shortcut: "Alt+↓",
     group: "editor",
+    when: () => !!getActiveView(),
     run: () => runOnEditor(moveLineDown),
   },
   {
@@ -173,12 +210,14 @@ export const COMMANDS: Command[] = [
     labelKey: "cmd.editor.duplicateLine",
     shortcut: "Cmd/Ctrl+Shift+D",
     group: "editor",
+    when: () => !!getActiveView(),
     run: () => runOnEditor(copyLineDown),
   },
   {
     id: "cmd.editor.formatTable",
     labelKey: "cmd.editor.formatTable",
     group: "editor",
+    when: () => !!getActiveView(),
     run: () => runOnEditor(formatTableAtCursor),
   },
   {
@@ -186,30 +225,6 @@ export const COMMANDS: Command[] = [
     labelKey: "cmd.editor.formatDocument",
     shortcut: "Cmd/Ctrl+Shift+I",
     group: "editor",
-    run: async () => {
-      const view = getActiveView(), visual = getVisualEditor();
-      if (!view && !visual?.editable) return;
-      const { tabs, activeId, setContent } = useEditorStore.getState();
-      const active = tabs.find((t) => t.id === activeId);
-      if (!active || active.diff || !active.filePath) return;
-      try {
-        const text = visual ? active.content : view!.state.doc.toString();
-        const formatted = await formatBuffer(text, active.filePath);
-        if (formatted == null || formatted === text) return;
-        const current = useEditorStore.getState();
-        if (current.activeId !== active.id || current.tabs.find(t => t.id === active.id)?.content !== text) return;
-        setContent(formatted, active.id);
-        // Replace the editor's doc in-place so cursor lands at the start (cleanest
-        // safe spot — Prettier may have reflowed every line below the cursor).
-        view?.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: formatted },
-          selection: { anchor: 0 },
-        });
-        if (visual) visual.focus(); else view?.focus();
-        logInfo(`formatDocument: rewrote ${active.filePath}`);
-      } catch (e) {
-        logError("formatDocument failed", e);
-      }
-    },
+    run: () => formatActiveDocument(),
   },
 ];

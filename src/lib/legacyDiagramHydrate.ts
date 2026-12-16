@@ -6,6 +6,7 @@ export function hydrateLegacyDiagrams(root: HTMLElement, theme: "light" | "dark"
   const controller = new AbortController();
   const done = Promise.all(Array.from(root.querySelectorAll<HTMLElement>(".legacy-diagram")).map(async element => {
     const source = element.dataset.legacySource ?? "", kind = element.dataset.legacyKind;
+    if (element.dataset.rendered === "true" && element.dataset.renderedTheme === theme && element.dataset.renderedSource === source) return;
     const staging = document.createElement("div");staging.id=`md-legacy-${++serial}`;
     staging.style.cssText="position:fixed;left:-100000px;top:0;pointer-events:none;opacity:0";staging.setAttribute("aria-hidden","true");
     try {
@@ -23,6 +24,8 @@ export function hydrateLegacyDiagrams(root: HTMLElement, theme: "light" | "dark"
       // Legacy engines may emit authored links; sanitize the finished output before mounting it.
       element.innerHTML=DOMPurify.sanitize(svg.outerHTML,{USE_PROFILES:{svg:true,svgFilters:true}});
       element.dataset.rendered="true";
+      element.dataset.renderedTheme=theme;
+      element.dataset.renderedSource=source;
     } catch(error) {
       if(!controller.signal.aborted) {element.textContent=`${tStatic("md.diagramError")}: ${String(error)}`;element.dataset.error="true";}
     } finally {staging.remove();}

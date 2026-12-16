@@ -36,6 +36,7 @@ export class MarkdownSession {
   get canUndo() { return this.past.length > 0 || !!this.composition && this.composition.source !== this.source; }
   get canRedo() { return this.future.length > 0 && (!this.composition || this.composition.source === this.source); }
   get composing() { return this.composition !== null; }
+  get hasHistoryVisual() { return this.restoredVisual !== null; }
   breakGroup() { this.boundary = true; }
   recordVisual(before: VisualHistoryState | null, after: VisualHistoryState | null) {
     const entry = this.past.at(-1);
@@ -43,6 +44,15 @@ export class MarkdownSession {
       if (entry.changes.length === 1) entry.beforeVisual = before ?? undefined;
       entry.afterVisual = after ?? undefined;
     }
+  }
+  recordVisualOnly(before: VisualHistoryState, after: VisualHistoryState) {
+    if (this.composition) return;
+    this.restoredVisual = null;
+    this.past.push({ changes: [], origin: "visual", time: Date.now(), beforeVisual: before, afterVisual: after });
+    if (this.past.length > 500) this.past.shift();
+    this.future = [];
+    this.boundary = true;
+    this.version++;
   }
   takeHistoryVisual() {
     const visual = this.restoredVisual; this.restoredVisual = null; return visual;
@@ -75,8 +85,8 @@ export class MarkdownSession {
     this.past = []; this.future = []; this.boundary = true; this.version++;
   }
   commit(source: string, origin: MarkdownOrigin, time = Date.now()) {
-    if (this.composition && origin !== this.composition.origin) this.endComposition();
     if (source === this.source) return false;
+    if (this.composition && origin !== this.composition.origin) this.endComposition();
     this.restoredVisual = null;
     // Provisional candidate replacements are one edit, even with long pauses.
     // A cancelled composition must also retain the redo branch it started from.
@@ -94,17 +104,19 @@ export class MarkdownSession {
     this.source = source; this.future = []; this.boundary = false; this.version++;
     return true;
   }
-  undo() {
+  undo(visual = true) {
     this.endComposition();
-    const entry = this.past.pop();
+    let entry = this.past.pop();
+    while (entry && !visual && !entry.changes.length) entry = this.past.pop();
     if (!entry) return false;
     for (const c of [...entry.changes].reverse()) this.source = this.source.slice(0, c.from) + c.removed + this.source.slice(c.from + c.inserted.length);
     this.restoreVisual(entry.beforeVisual);
     this.future.push(entry); this.boundary = true; this.version++; return true;
   }
-  redo() {
+  redo(visual = true) {
     this.endComposition();
-    const entry = this.future.pop();
+    let entry = this.future.pop();
+    while (entry && !visual && !entry.changes.length) entry = this.future.pop();
     if (!entry) return false;
     for (const c of entry.changes) this.source = this.source.slice(0, c.from) + c.inserted + this.source.slice(c.from + c.removed.length);
     this.restoreVisual(entry.afterVisual);

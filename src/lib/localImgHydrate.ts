@@ -1,6 +1,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { resolveMarkdownImage } from "./markdownImageSettings";
 import { markdownImageAsset } from "./markdownImageAsset";
+import { useEditorStore } from "../store/editor";
 
 /** After Markdown HTML is mounted, walk every `<img data-raw-src>` and rewrite
  *  the `src` for local files to the Tauri asset:// URL. Remote images keep
@@ -37,7 +38,8 @@ export function hydrateLocalImages(
       const rawAttr = `data-raw-${attr.replace(':', '-')}`;
       const raw = element.getAttribute(rawAttr) ?? element.getAttribute(attr);
       if (!raw) continue;
-      const target = resolveMarkdownImage(raw, filePath, imageRoot);
+      const fallbackDir = filePath ? null : (useEditorStore.getState().workspaces[0] ?? null);
+      const target = resolveMarkdownImage(raw, filePath, imageRoot, fallbackDir);
       if (target === null) continue;
       const suffix = raw.match(/[?#].*$/)?.[0] ?? '';
       element.setAttribute(rawAttr, raw);

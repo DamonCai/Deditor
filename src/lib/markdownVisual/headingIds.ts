@@ -30,7 +30,6 @@ function headingDecorations(doc: ProseNode) {
       node.descendants(child => {
         if (child.type.name === "deditor_inline_source") { text += plain(sourceTree(child.textContent)); return false; }
         if (child.isText) text += child.text ?? "";
-        else if (child.type.name === "deditor_emoji") text += `:${child.attrs.name}:`;
       });
       headingText.set(node, text);
     }

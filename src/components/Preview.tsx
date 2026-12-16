@@ -468,7 +468,9 @@ export default function Preview({
 
   // Reading-mode chrome (full-width + right-side outline). Self-subscribed so
   // App doesn't have to thread these props through.
-  const previewMaximized = useEditorStore((s) => s.previewMaximized);
+  const htmlPreviewMaximized = useEditorStore((s) => s.previewMaximized);
+  const markdownMode = useEditorStore((s) => s.markdownMode);
+  const previewMaximized = isMd ? markdownMode === "visual" : htmlPreviewMaximized;
   const tocVisible = useEditorStore((s) => s.tocVisible);
   const readingMode = previewMaximized && isMd;
   const t = useT();

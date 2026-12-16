@@ -1,4 +1,7 @@
 import { isDomElement } from "./dom";
+import { activeEditorElement } from "../editorFrame";
+import { sourceChange } from "../markdownSession";
+import { isMathBlockNode } from "./raw";
 import { blockDrag, isDiagramBlock, movingBlockHeight } from "./diagramDrag";
 import { diagramOverview } from "./diagramOverview";
 import { exitBlockSource } from "./blockExit";
@@ -39,7 +42,7 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
     let renderedSource: string | null = null, pendingSource: string | null = null;
     let near = true, plainSource: string | null = null, toolbarLayout = "";
     let stopDeferred = () => {};
-    const ordinaryCode = () => !/^(?:html|mermaid|plantuml|puml|uml|latex|flow|sequence)(?:\s|$)/i.test(String(node.attrs.language ?? "").trim());
+    const ordinaryCode = () => !isMathBlockNode(node) && !/^(?:html|mermaid|plantuml|puml|uml|flow|sequence)(?:\s|$)/i.test(String(node.attrs.language ?? "").trim());
     const dom = document.createElement("section"); dom.className = "md-code-block"; dom.contentEditable = "false";
     const selectBlock = document.createElement("button"); selectBlock.className = "md-code-select"; selectBlock.type = "button";
     selectBlock.textContent = "⋮⋮"; selectBlock.title = tStatic("md.selectCodeBlock"); selectBlock.setAttribute("aria-label", tStatic("md.selectCodeBlock"));
@@ -211,8 +214,9 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
     };
     function render(debounce = false) {
       const lang = String(node.attrs.language ?? "").toLowerCase();
-      const diagram = ["mermaid", "plantuml", "puml", "uml", "latex", "flow", "sequence"].includes(lang);
-      dom.dataset.kind = lang === "latex" ? "math" : diagram ? "diagram" : "code";
+      const mathBlock = isMathBlockNode(node);
+      const diagram = mathBlock || ["mermaid", "plantuml", "puml", "uml", "flow", "sequence"].includes(lang);
+      dom.dataset.kind = mathBlock ? "math" : diagram ? "diagram" : "code";
       const threeModes = hasDiagramModes();
       const customCss = useEditorStore.getState().markdownSettings.customCss.trim();
       const layout = customCss || threeModes ? "full" : lang === "html" ? "html" : "code";
@@ -265,14 +269,14 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
       selectBlock.hidden = !view.editable || threeModes;
       const code = node.textContent;
       const fence = "`".repeat(Math.max(3, ...Array.from(code.matchAll(/`+/g), m => m[0].length + 1)));
-      const source = lang === "latex" ? `$$\n${code}\n$$` : `${fence}${lang}\n${code}\n${fence}`;
+      const source = mathBlock ? `$$\n${code}\n$$` : `${fence}${lang}\n${code}\n${fence}`;
       const settings = useEditorStore.getState().markdownSettings;
-      const documentSource = lang === "latex" ? useEditorStore.getState().tabs.find(tab => tab.id === tabId)?.content ?? source : source;
-      const contextual = lang === "latex" && (settings.mathAutoNumber || /\\(?:label|eqref|ref)\{/.test(code));
+      const documentSource = mathBlock ? useEditorStore.getState().tabs.find(tab => tab.id === tabId)?.content ?? source : source;
+      const contextual = mathBlock && (settings.mathAutoNumber || /\\(?:label|eqref|ref)\{/.test(code));
       const math = contextual ? markdownMathContext(documentSource) : null;
       const renderKey = theme + ":" + source + (math ? JSON.stringify([settings.mathAutoNumber, math.blocks]) : "");
       let ordinal = 0;
-      if (contextual) view.state.doc.descendants((node, pos) => {if(pos < (getPos() ?? 0) && node.type.name === "code_block" && String(node.attrs.language).toLowerCase() === "latex") ordinal++;});
+      if (contextual) view.state.doc.descendants((child, pos) => {if(pos < (getPos() ?? 0) && isMathBlockNode(child)) ordinal++;});
       // Editing and focus changes do not invalidate the rendered projection. In particular,
       // never replace a live SVG with its loading placeholder on each source keystroke.
       if (pendingSource !== null && pendingSource !== renderKey) {
@@ -360,7 +364,8 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
     };
     const collapse = (event: FocusEvent) => {
       if (hasDiagramModes()) return;
-      if (dom.contains(event.relatedTarget as Node | null) || isDomElement(event.relatedTarget) && event.relatedTarget.closest(".md-editor-menu")) return;
+      const target = event.relatedTarget ?? activeEditorElement();
+      if (dom.contains(target as Node | null) || isDomElement(target) && target.closest(".md-editor-menu")) return;
       if (expanded) { expanded = false; render(); }
     };
     const menuClosed = () => queueMicrotask(() => {
@@ -370,11 +375,17 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
     dom.addEventListener("focusout", collapse);
 
     toggle.onclick = () => { if (!view.editable) return; expanded = !expanded; render(); if (expanded) ensureEditor().focus(); };
-    language.onchange = () => {
+    const commitLanguage = () => {
       if (!view.editable) return;
       const pos = getPos(); if (pos === undefined) return;
-      view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, language: language.value.replace(/[\r\n`]/g, "") }));
+      const nextLang = language.value.replace(/[\r\n`]/g, "");
+      if (nextLang !== (node.attrs.language ?? "")) {
+        const nextMathBlock = isMathBlockNode(node) && nextLang.toLowerCase() === "latex";
+        view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, language: nextLang, mathBlock: nextMathBlock }));
+      }
     };
+    language.onchange = commitLanguage;
+    view.dom.addEventListener("deditor-flush-inputs", commitLanguage);
     const modeChanged = () => {
       updating = true;
       cm?.dispatch({ effects: editableCompartment.reconfigure([EditorView.editable.of(view.editable), EditorState.readOnly.of(!view.editable)]) });
@@ -407,7 +418,7 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
       updating = false;
       loadPresentation(); render();
     };
-    const documentChanged = () => {if (String(node.attrs.language).toLowerCase() === "latex") render();};
+    const documentChanged = () => {if (isMathBlockNode(node)) render();};
     view.dom.addEventListener("deditor-writing-change", settingsChanged);
     view.dom.addEventListener("deditor-theme-change", themeChanged);
     view.dom.addEventListener("deditor-document-change", documentChanged);
@@ -431,13 +442,16 @@ export function codeView(tabId: string, initialTheme: "light" | "dark" | (() => 
         const languageChanged = next.attrs.language !== node.attrs.language;
         const textChanged = next.textContent !== node.textContent;
         node = next; updating = true;
-        if (cm && cm.state.doc.toString() !== node.textContent) cm.dispatch({ changes: { from: 0, to: cm.state.doc.length, insert: node.textContent } });
+        if (cm && cm.state.doc.toString() !== node.textContent) {
+          const diff = sourceChange(cm.state.doc.toString(), node.textContent);
+          cm.dispatch({ changes: { from: diff.from, to: diff.from + diff.removed.length, insert: diff.inserted } });
+        }
         cm?.dispatch({ effects: editableCompartment.reconfigure([EditorView.editable.of(view.editable), EditorState.readOnly.of(!view.editable)]) }); updating = false;
         language.value = node.attrs.language ?? "";
         if (languageChanged) { loadLanguage(); loadPresentation(); }
         if (textChanged || languageChanged || language.readOnly === view.editable) render(textChanged && !languageChanged);
         return true;
-      }, destroy() { stopDeferred(); drag.destroy(); overview.destroy(); preview.removeEventListener("mousedown", previewMouseDown, true); view.dom.removeEventListener("deditor-diagram-overview-close", closeOverview); split.destroy(); view.dom.removeEventListener("deditor-contextmenu-close", menuClosed); view.dom.removeEventListener("deditor-writing-change", settingsChanged); view.dom.removeEventListener("deditor-theme-change", themeChanged); view.dom.removeEventListener("deditor-document-change", documentChanged); view.dom.removeEventListener("deditor-editable-change", modeChanged); view.dom.removeEventListener("deditor-restore-focus", restoreFocus); dom.removeEventListener("focusout", collapse); destroyed = true; generation++; if (renderTimer) clearTimeout(renderTimer); controllers.forEach(controller => controller.abort()); cm?.destroy(); },
+      }, destroy() { stopDeferred(); drag.destroy(); overview.destroy(); preview.removeEventListener("mousedown", previewMouseDown, true); view.dom.removeEventListener("deditor-diagram-overview-close", closeOverview); split.destroy(); view.dom.removeEventListener("deditor-contextmenu-close", menuClosed); view.dom.removeEventListener("deditor-flush-inputs", commitLanguage); view.dom.removeEventListener("deditor-writing-change", settingsChanged); view.dom.removeEventListener("deditor-theme-change", themeChanged); view.dom.removeEventListener("deditor-document-change", documentChanged); view.dom.removeEventListener("deditor-editable-change", modeChanged); view.dom.removeEventListener("deditor-restore-focus", restoreFocus); dom.removeEventListener("focusout", collapse); destroyed = true; generation++; if (renderTimer) clearTimeout(renderTimer); controllers.forEach(controller => controller.abort()); cm?.destroy(); },
     };
   };
 }

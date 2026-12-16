@@ -49,7 +49,9 @@ const tableCellExtensions = [tableCellSchema, tableHeaderSchema].map(schema => s
           chunks.push(segments.map(segment => segment.length ? serializeCellBlock(node.type.schema.nodes.doc.create(null, child.type.create(null, segment))).replace(/\n$/, "") : "").join("<br>"));
         } else chunks.push(serializeCellBlock(node.type.schema.nodes.doc.create(null, child)).trimEnd());
       });
-      const content = chunks.join("\n\n").replace(/\\?\r?\n/g, "<br>").replace(/(?<!\\)\|/g, "\\|");
+      const content = chunks.join("\n\n")
+        .replace(/(\\*)\r?\n/g, (_, slashes: string) => (slashes.length % 2 === 1 ? slashes.slice(0, -1) : slashes) + "<br>")
+        .replace(/(\\*)\|/g, (_, slashes: string) => slashes + (slashes.length % 2 === 0 ? "\\|" : "|"));
       // GFM strips padding around cells before parsing inline content. Encode
       // actual boundary whitespace so save/reopen does not turn it into padding.
       const faithful = content.replace(/^[ \t]+|[ \t]+$/g, spaces => [...spaces].map(char => char === " " ? "&#32;" : "&#9;").join(""));

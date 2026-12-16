@@ -9,6 +9,7 @@ import { tStatic } from "./lib/i18n";
 import { beginPaneResize } from "./lib/paneResize";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { openEditorSearch } from "./lib/editorSearch";
+import { formatActiveDocument } from "./lib/commands";
 import { observeEditorFrameDocuments } from "./lib/editorFrame";
 import { useEffect, useRef, useState } from "react";
 // @tauri-apps/api/webview transitively imports the full Window class (~62 KB).
@@ -269,7 +270,14 @@ export default function App() {
         if (!isEnabled(prefs, "app_goto_symbol")) return;
         e.preventDefault();
         setGotoSymbolOpen(true);
+      } else if (k === "i" && e.shiftKey && !e.altKey) {
+        // Cmd/Ctrl+Shift+I → Format Document (matching Command Palette hint).
+        e.preventDefault();
+        void formatActiveDocument();
       } else if (k === "k" && !e.shiftKey && !e.altKey) {
+        // Preserve macOS Emacs Ctrl+K (kill-to-end-of-line) inside editable editors.
+        if (e.ctrlKey && !e.metaKey && /Mac/i.test(navigator.platform || navigator.userAgent)
+          && (e.target as HTMLElement)?.closest?.('.ProseMirror, .cm-content')) return;
         // Cmd/Ctrl+K → toggle distraction-free (zen) mode. Single keystroke
         // rather than the VSCode chord — chords are clumsy in WebView.
         if (!isEnabled(prefs, "app_zen_mode")) return;

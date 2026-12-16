@@ -5,20 +5,26 @@ function guardCurrency(construct: Construct): Construct {
   return {
     ...construct,
     tokenize(effects, ok, nok) {
+      const precededByWord = this.previous !== null && /[\w]/.test(String.fromCharCode(this.previous));
       let consumed = 0;
+      let openingDollars = 1;
       let startsWithAmount = false;
       return construct.tokenize.call(this, {
         ...effects,
         consume(code) {
           // The first consumed character is the opening dollar. A second
           // dollar belongs to a multi-dollar delimiter, never to a price.
-          if (++consumed === 2) startsWithAmount = code !== null && code >= 48 && code <= 57;
+          if (++consumed === 2) {
+            if (code === 36) openingDollars = 2;
+            else startsWithAmount = code !== null && code >= 48 && code <= 57;
+          }
           effects.consume(code);
         },
       }, code => {
-        // A dollar before a word character can open another expression or
-        // amount. Preview uses the same restriction for a closing dollar.
+        // Align single-dollar boundaries with @vscode/markdown-it-katex:
+        // single `$` cannot open after `\w` or close before `\w`.
         const followedByWord = code !== null && /[\w]/.test(String.fromCharCode(code));
+        if (openingDollars === 1 && (precededByWord || followedByWord)) return nok(code);
         return startsWithAmount && followedByWord ? nok(code) : ok(code);
       }, nok);
     },

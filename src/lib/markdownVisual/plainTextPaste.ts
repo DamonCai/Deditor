@@ -1,7 +1,7 @@
-import { Mark, type Node as ProseNode, type Slice } from "@milkdown/kit/prose/model";
+import { type Node as ProseNode, type Slice } from "@milkdown/kit/prose/model";
 import { isInTable } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { insertPlainText } from "./clipboardFormats";
+import { destinationHtmlMarks, insertPlainText } from "./clipboardFormats";
 
 const proseVscodeModes = new Set(["markdown", "mdx", "plaintext", "text"]);
 
@@ -42,16 +42,12 @@ export function pastePlainText(view: EditorView, event: ClipboardEvent, slice: S
   if (!plain || normalized(parsed.textBetween(0, parsed.content.size, " ", " ")) !== normalized(text)) {
     return insertPlainText(view, text, parse);
   }
-  const { selection, tr } = view.state;
-  const { $from, $to } = selection;
-  const htmlMark = view.state.schema.marks.deditor_html;
+  const { tr } = view.state;
   // The clipboard slice may drop the source-backed HTML mark. When replacing
-  // text wholly inside one marked run, retain the destination formatting.
-  const run = $from.nodeAfter;
-  if (!selection.empty && !/[\r\n]/.test(text) && $from.sameParent($to) && run?.isText
-      && run.nodeSize >= selection.to - selection.from && run.marks.some(mark => mark.type === htmlMark)) {
-    const marks = $from.marksAcross($to) ?? Mark.none;
-    tr.replaceSelectionWith(view.state.schema.text(text, marks), false);
+  // or inserting wholly inside one marked run, retain the destination formatting.
+  const preservedMarks = !/[\r\n]/.test(text) ? destinationHtmlMarks(view.state) : null;
+  if (preservedMarks) {
+    tr.replaceSelectionWith(view.state.schema.text(text, preservedMarks), false);
   } else tr.replaceSelection(slice);
   view.dispatch(tr.setMeta("paste", true).setMeta("uiEvent", "paste").scrollIntoView());
   return true;

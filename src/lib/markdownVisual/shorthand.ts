@@ -11,7 +11,8 @@ export const shorthandRemark = $remark("deditorShorthand", () => remarkShorthand
 export const highlightRemark = $remark("deditorHighlight", () => remarkMark);
 export const shorthandMarks = ([ ["mark", "mark", "=="], ["subscript", "sub", "~"], ["superscript", "sup", "^"] ] as const).map(([name, tag]) =>
   $markSchema(`deditor_${name}`, () => ({
-    toDOM: () => [tag, 0],
+    parseDOM: name === "mark" ? [{ tag: "mark", priority: 60 }] : [{ tag: `${tag}[data-md-shorthand]`, priority: 60 }],
+    toDOM: () => name === "mark" ? [tag, 0] : [tag, { "data-md-shorthand": "true" }, 0],
     parseMarkdown: { match: n => n.type === name, runner: (state, node, type) => { state.openMark(type).next(node.children).closeMark(type); } },
     toMarkdown: { match: mark => mark.type.name === `deditor_${name}`, runner: (state, mark) => { state.withMark(mark, name); } },
   })));
@@ -36,9 +37,16 @@ export const shorthandInputRules = [
 ];
 export function configureShorthand(ctx: Ctx) {
   ctx.update(remarkGFMPlugin.options.key, options => ({ ...options, singleTilde: false }));
+  const serializeScript = (marker: "~" | "^", tag: "sub" | "sup", escapeRe: RegExp) =>
+    (node: { children?: { type: string; value?: string }[] }, _parent: unknown, state: { containerPhrasing: (n: never, i: never) => string }, info: unknown) => {
+      if (node.children?.every(child => child.type === "text")) {
+        return marker + node.children.map(n => n.value ?? "").join("").replace(escapeRe, c => `\\${c}`) + marker;
+      }
+      return `<${tag}>` + state.containerPhrasing(node as never, info as never) + `</${tag}>`;
+    };
   ctx.update(remarkStringifyOptionsCtx, options => ({ ...options, handlers: { ...options.handlers,
-    subscript: (node: { children: { value: string }[] }) => "~" + node.children.map(n => n.value).join("").replace(/[\\~\s|]/g, c => `\\${c}`) + "~",
-    superscript: (node: { children: { value: string }[] }) => "^" + node.children.map(n => n.value).join("").replace(/[\\^\s|]/g, c => `\\${c}`) + "^",
+    subscript: serializeScript("~", "sub", /[\\~\s|]/g),
+    superscript: serializeScript("^", "sup", /[\\\^\s|]/g),
     deditorEmoji: (node: { name: string }) => `:${node.name}:`,
   } }));
 }

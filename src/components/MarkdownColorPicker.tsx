@@ -5,6 +5,7 @@ import { FiCheck, FiChevronDown } from "react-icons/fi";
 import { Button } from "./ui/Button";
 import { useT } from "../lib/i18n";
 import { captureEditorTarget } from "../lib/editorBridge";
+import { observeEditorFrameDocuments } from "../lib/editorFrame";
 
 const THEME_COLORS = [
   ["#FFFFFF", "#F2F2F2", "#D9D9D9", "#BFBFBF", "#A6A6A6"],
@@ -120,10 +121,22 @@ export default function MarkdownColorPicker({
     document.addEventListener("mousedown", outside);
     document.addEventListener("focusin", outside);
     document.addEventListener("keydown", escape);
+    const dismissFrame = () => setTarget(null);
+    const stopFrames = observeEditorFrameDocuments((doc) => {
+      doc.addEventListener("mousedown", dismissFrame);
+      doc.addEventListener("focusin", dismissFrame);
+      doc.addEventListener("keydown", escape);
+      return () => {
+        doc.removeEventListener("mousedown", dismissFrame);
+        doc.removeEventListener("focusin", dismissFrame);
+        doc.removeEventListener("keydown", escape);
+      };
+    });
     return () => {
       document.removeEventListener("mousedown", outside);
       document.removeEventListener("focusin", outside);
       document.removeEventListener("keydown", escape);
+      stopFrames();
     };
   }, [target]);
   const apply = (color: string) => {
